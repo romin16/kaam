@@ -304,6 +304,26 @@ async def test_e2e_voice_to_note_approve_verify_and_tts(tmp_path: Path) -> None:
         assert client.post("/api/tts", json={"reply_id": done_body["reply_id"]}).status_code == 404
 
 
+@pytest.mark.asyncio
+async def test_stt_strips_codec_param_from_content_type() -> None:
+    seen_body: list[bytes] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_body.append(request.content)
+        return httpx.Response(200, json={"transcript": "hello", "language_code": "en-IN", "language_probability": 0.99})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        stt = SaarasClient(api_key="test-key", http_client=client)
+        res = await stt.transcribe(
+            audio_bytes=b"fake-webm",
+            filename="note.webm",
+            content_type="audio/webm;codecs=opus",
+        )
+    assert res.transcript == "hello"
+    assert b"Content-Type: audio/webm\r\n" in seen_body[0]
+    assert b"codecs=opus" not in seen_body[0]
+
+
 def test_passcode_daily_cap_and_payload_hash(tmp_path: Path) -> None:
     h1 = payload_hash({"a": 1, "b": 2})
     h2 = payload_hash({"b": 2, "a": 1})

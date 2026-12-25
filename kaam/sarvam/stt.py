@@ -51,6 +51,7 @@ class SaarasClient:
     ) -> STTResult:
         if not self.api_key or self.api_key.startswith("your_"):
             raise STTError("SARVAM_API_KEY is not configured.", status_code=503)
+        base_content_type = (content_type or "audio/webm").split(";", 1)[0].strip().lower() or "audio/webm"
         headers = {"api-subscription-key": self.api_key}
         last_exc: Exception | None = None
         for attempt in range(2):
@@ -59,7 +60,7 @@ class SaarasClient:
                 resp = await self._client.post(
                     STT_URL,
                     headers=headers,
-                    files={"file": (filename or "note.webm", audio_bytes, content_type or "audio/webm")},
+                    files={"file": (filename or "note.webm", audio_bytes, base_content_type)},
                     data={"model": self.model, "mode": "codemix", "language_code": "unknown"},
                 )
                 ms = round((time.perf_counter() - t0) * 1000)
@@ -67,7 +68,13 @@ class SaarasClient:
                     logger.warning("stt_retry status=%s latency_ms=%s", resp.status_code, ms)
                     continue
                 if resp.is_error:
-                    logger.warning("stt_failed status=%s latency_ms=%s", resp.status_code, ms)
+                    logger.warning(
+                        "stt_failed status=%s content_type=%s latency_ms=%s body=%s",
+                        resp.status_code,
+                        base_content_type,
+                        ms,
+                        resp.text[:240],
+                    )
                     raise STTError("Transcription service returned an error.", status_code=502)
                 data = resp.json()
                 transcript = str(data.get("transcript", "")).strip()
