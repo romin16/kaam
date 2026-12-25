@@ -29,7 +29,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])", re.IGNORECASE)
 _PHONE = re.compile(r"(?<!\w)(?:\+|00)?\d[\d\s().-]{8,}\d(?!\w)")
-_PLACEHOLDER_VALUES = {"your_api_key_here", "your_sarvam_api_key_here", "replace_me", "changeme", "placeholder", "test_key"}
+_PLACEHOLDER_VALUES = {"your_api_key_here", "your_sarvam_api_key_here", "replace_me", "changeme", "placeholder", "test_key", "test-key", "secret-demo"}
 _ALLOWED_EXAMPLE_PHONES = {"9820012345", "919820012345"}
 
 
@@ -37,7 +37,7 @@ def _is_placeholder(value: str) -> bool:
     candidate = value.strip().strip("\"'").casefold()
     return (
         not candidate
-        or candidate.startswith(("your_", "<", "${"))
+        or candidate.startswith(("your_", "<", "${", "os.getenv"))
         or candidate in _PLACEHOLDER_VALUES
     )
 
@@ -58,7 +58,7 @@ def scan_text(text: str) -> set[str]:
             findings.add("email address")
 
     for match in _PHONE.finditer(text):
-        digits = re.sub(r"\D", "", match.group(0))
+        digits = re.sub(r"\D", "", match.group(0)).translate(str.maketrans("०१२३४५६७८९", "0123456789"))
         is_obvious_sequence = any(
             sequence in digits for sequence in ("0123456789", "1234567890", "0987654321", "9876543210")
         )
