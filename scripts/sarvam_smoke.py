@@ -153,38 +153,63 @@ def test_stt(client: httpx.Client, headers: dict[str, str], audio_bytes: bytes) 
 
 
 def test_llm(client: httpx.Client, headers: dict[str, str]) -> None:
-    print("\n--- LLM (sarvam-105b strict json_schema) ---")
-    for effort in ("low", None):
-        body: dict = {
-            "model": "sarvam-105b",
-            "max_tokens": 1024,
-            "messages": [
-                {"role": "system", "content": "You are Kaam Planner. Propose structured tasks only. Never execute or claim completion."},
-                {"role": "user", "content": "now_ist=2026-12-25T10:30:00+05:30\nTranscript: Note down buy milk and eggs."},
-            ],
-            "response_format": {
+    print("\n--- LLM (sarvam-105b JSON modes) ---")
+    schema_hint = json.dumps(PLANNER_SCHEMA, ensure_ascii=False)
+    cases = [
+        ("low+json_schema", "low", 2048, True),
+        ("none+json_schema", None, 1024, True),
+        ("none+json_object", None, 1024, False),
+    ]
+    for label, effort, max_tokens, strict_schema in cases:
+        sys_msg = "You are Kaam Planner. Propose structured tasks only. Return compact single-line JSON. Never execute or claim completion."
+        if not strict_schema:
+            sys_msg += f"\nSchema:\n{schema_hint}"
+        resp_fmt = (
+            {
                 "type": "json_schema",
                 "json_schema": {"name": "kaam_plan", "strict": True, "schema": PLANNER_SCHEMA},
-            },
+            }
+            if strict_schema
+            else {"type": "json_object"}
+        )
+        body: dict = {
+            "model": "sarvam-105b",
+            "max_tokens": max_tokens,
+            "reasoning_effort": effort,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": "now_ist=2026-12-25T10:30:00+05:30\nTranscript: Note down buy milk and eggs."},
+            ],
+            "response_format": resp_fmt,
         }
-        if effort is not None:
-            body["reasoning_effort"] = effort
-        else:
-            body["reasoning_effort"] = None
+        if effort is None:
             body["temperature"] = 0
         t0 = time.perf_counter()
         resp = client.post(f"{BASE}/v2/chat/completions", headers=headers, json=body)
         ms = round((time.perf_counter() - t0) * 1000)
-        if resp.is_success:
-            content = resp.json()["choices"][0]["message"]["content"]
+        if not resp.is_success:
+            print(f"LLM ({label}): HTTP_FAIL status={resp.status_code} body={resp.text[:300]}")
+            continue
+        envelope = resp.json()
+        choice = envelope["choices"][0]
+        finish = choice.get("finish_reason")
+        usage = envelope.get("usage", {})
+        content = choice["message"].get("content") or ""
+        try:
             parsed = json.loads(content)
             print(
-                f"LLM (effort={effort!r}): OK latency_ms={ms} "
+                f"LLM ({label}): OK latency_ms={ms} finish={finish} usage={usage} "
                 f"intent={parsed.get('intent')} proposals={len(parsed.get('proposals', []))} "
-                f"refusals={len(parsed.get('refusals', []))}"
+                f"refusals={len(parsed.get('refusals', []))} len={len(content)}"
             )
-            return
-        print(f"LLM (effort={effort!r}): FAIL status={resp.status_code} body={resp.text[:300]}")
+            print(f"  sample={json.dumps(parsed, ensure_ascii=False)[:320]}")
+        except json.JSONDecodeError as exc:
+            print(
+                f"LLM ({label}): JSON_FAIL latency_ms={ms} finish={finish} usage={usage} "
+                f"len={len(content)} err={exc}"
+            )
+            print(f"  head={content[:260]!r}")
+            print(f"  tail={content[-220:]!r}")
 
 
 def main() -> int:

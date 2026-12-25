@@ -89,6 +89,7 @@ def create_app(
             model=cfg.llm_model,
             max_tokens=cfg.llm_max_tokens,
             reasoning_effort=cfg.llm_reasoning_effort,
+            response_format_mode=cfg.llm_response_format,
         )
         tts = tts_client or BulbulClient(
             api_key=cfg.sarvam_api_key,

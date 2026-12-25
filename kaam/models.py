@@ -53,30 +53,30 @@ class RefusalItem(StrictModel):
 
 class Proposal(StrictModel):
     operation: ProposalOp
-    target_task_id: str | None
+    target_task_id: str | None = None
     action_type: ActionType
     title: str = Field(max_length=120)
-    time_phrase: str | None
-    date_ist: str | None
-    time_ist: str | None
-    end_time_ist: str | None
-    time_confidence: TimeConfidence
-    ambiguity_reason: str | None
-    location: str | None
-    recipient_name: str | None
-    recipient_phone: str | None
-    message: str | None
-    body: str | None
-    checklist: list[str]
-    alarm_minutes_before: int | None
+    time_phrase: str | None = None
+    date_ist: str | None = None
+    time_ist: str | None = None
+    end_time_ist: str | None = None
+    time_confidence: TimeConfidence = "missing"
+    ambiguity_reason: str | None = None
+    location: str | None = None
+    recipient_name: str | None = None
+    recipient_phone: str | None = None
+    message: str | None = None
+    body: str | None = None
+    checklist: list[str] = Field(default_factory=list)
+    alarm_minutes_before: int | None = None
 
 
 class PlannerOutput(StrictModel):
     intent: PlannerIntent
     detected_language: DetectedLanguage
-    proposals: list[Proposal] = Field(max_length=8)
-    refusals: list[RefusalItem] = Field(max_length=8)
-    user_message: str = Field(max_length=600)
+    proposals: list[Proposal] = Field(default_factory=list, max_length=8)
+    refusals: list[RefusalItem] = Field(default_factory=list, max_length=8)
+    user_message: str = Field(default="", max_length=600)
 
 
 PLANNER_JSON_SCHEMA: dict[str, Any] = {

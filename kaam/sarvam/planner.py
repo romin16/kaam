@@ -28,6 +28,15 @@ Rules:
 - If there is no task (greeting/chit-chat), use intent="chitchat", empty proposals[], empty refusals[], and a brief user_message."""
 
 
+JSON_SHAPE_EXAMPLE = """Return ONLY a single compact JSON data object (never return a JSON schema definition with "type"/"properties"). Required top-level keys:
+- "intent": one of "actionable" | "correction" | "chitchat" | "refused" | "partial"
+- "detected_language": one of "en-IN" | "hi-IN" | "mr-IN" | "mixed"
+- "proposals": array (max 8) of task objects, each with EXACT keys:
+  {"operation":"create","target_task_id":null,"action_type":"note","title":"short title","time_phrase":null,"date_ist":null,"time_ist":null,"end_time_ist":null,"time_confidence":"not_needed","ambiguity_reason":null,"location":null,"recipient_name":null,"recipient_phone":null,"message":null,"body":"note text","checklist":[],"alarm_minutes_before":null}
+- "refusals": array (max 8) of {"reason":"...","snippet":"..."}
+- "user_message": string (empty "" unless intent is "chitchat")"""
+
+
 class PlannerError(RuntimeError):
     def __init__(self, message: str, status_code: int = 502) -> None:
         super().__init__(message)
@@ -49,13 +58,15 @@ class SarvamPlannerClient:
         api_key: str,
         model: str = "sarvam-105b",
         max_tokens: int = 2048,
-        reasoning_effort: str | None = "low",
+        reasoning_effort: str | None = None,
+        response_format_mode: str = "json_object",
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.max_tokens = max_tokens
         self.reasoning_effort = reasoning_effort
+        self.response_format_mode = response_format_mode
         self._client = http_client or httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0))
         self._owns_client = http_client is None
 
@@ -64,24 +75,26 @@ class SarvamPlannerClient:
             await self._client.aclose()
 
     def _build_body(self, messages: list[dict[str, str]]) -> dict[str, Any]:
-        body: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": self.max_tokens,
-            "messages": messages,
-            "response_format": {
+        if self.response_format_mode == "json_schema":
+            resp_fmt: dict[str, Any] = {
                 "type": "json_schema",
                 "json_schema": {
                     "name": "kaam_plan",
                     "strict": True,
                     "schema": PLANNER_JSON_SCHEMA,
                 },
-            },
+            }
+        else:
+            resp_fmt = {"type": "json_object"}
+        body: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "reasoning_effort": self.reasoning_effort,
+            "messages": messages,
+            "response_format": resp_fmt,
         }
         if self.reasoning_effort is None:
-            body["reasoning_effort"] = None
             body["temperature"] = 0
-        else:
-            body["reasoning_effort"] = self.reasoning_effort
         return body
 
     async def plan(
@@ -100,9 +113,14 @@ class SarvamPlannerClient:
             if notes_only_slice
             else ""
         )
+        schema_hint = (
+            f"\n{JSON_SHAPE_EXAMPLE}"
+            if self.response_format_mode != "json_schema"
+            else ""
+        )
         context = json.dumps(open_tasks or [], ensure_ascii=False)
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": SYSTEM_PROMPT + slice_hint},
+            {"role": "system", "content": SYSTEM_PROMPT + slice_hint + schema_hint},
             {
                 "role": "user",
                 "content": f"now_ist={now_ist}\nopen_tasks={context}\nTranscript: {transcript}",
@@ -160,7 +178,7 @@ class SarvamPlannerClient:
                         "role": "user",
                         "content": (
                             f"Your previous JSON failed validation: {last_error}\n"
-                            "Return ONLY valid JSON matching the exact schema."
+                            "Return the COMPLETE JSON object (every top-level key and every field on each proposal), ONLY valid JSON."
                         ),
                     }
                 )

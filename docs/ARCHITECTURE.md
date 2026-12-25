@@ -144,9 +144,9 @@ All routes (except `GET /health`, `GET /`, static assets, and `POST /api/auth/lo
 
 | Capability | Endpoint & Auth | Model & Parameters | Hard Limits / Notes |
 |---|---|---|---|
-| **STT (Saaras)** | `POST https://api.sarvam.ai/speech-to-text`<br>Header: `api-subscription-key` | `multipart/form-data`: `file`, `model=saaras:v4` (fallback env override `saaras:v3`), `mode=codemix`, `language_code=unknown`. Optional `keyterms` (v4 only, ≤50 terms, ≤64 chars each). | **30 s max duration** on REST. Accepts WAV, WebM, OGG, OPUS, MP3, M4A, AAC, FLAC. Best at 16 kHz mono. Response includes `transcript`, `language_code`, `language_probability`. |
-| **Planner (LLM)** | `POST https://api.sarvam.ai/v2/chat/completions`<br>Header: `api-subscription-key` | `model=sarvam-105b` (128K ctx), `messages`, `reasoning_effort="low"` (benchmark vs `null` in evals), `temperature=0` (verify accepted value when reasoning enabled), `max_tokens=2048`, `response_format={"type":"json_schema","json_schema":{"name":"kaam_plan","strict":true,"schema":...}}`. | OpenAI-compatible v2 endpoint. Note: `reasoning_effort=null` disables thinking and defaults temp to `0.6`. Legacy `POST /v1/chat/completions` exists as fallback only if v2 rejects a parameter. |
-| **TTS (Bulbul)** | `POST https://api.sarvam.ai/text-to-speech`<br>Header: `api-subscription-key` | `model=bulbul:v3` (37 lowercase speakers, default `shubh`, e.g., `ishita`, `kavya`, `shubh`, `rohan`, `soham`). Replying in user's detected language (`mixed` → `hi-IN`); check Marathi (`mr-IN`) by ear. `pace` 0.5–2.0 (default `1.0`), `speech_sample_rate` (default `22050`), `output_audio_codec` (`wav` default, `mp3`, etc.). | **2,500 chars max** on REST (`3,500` on `/stream`). Returns `{ request_id, audios: [base64] }`. **Verify in T1:** current docs show `text` + `language_code` whereas ARYA's working `voice/app.py` sent `inputs: [text]` + `target_language_code`. Do not guess — run `scripts/sarvam_smoke.py`! |
+| **STT (Saaras)** | `POST https://api.sarvam.ai/speech-to-text`<br>Header: `api-subscription-key` | `multipart/form-data`: `file`, `model=saaras:v4`, `mode=codemix`, `language_code=unknown`. | **Verified live (25 Dec 2026):** `261 ms`, `lang=hi-IN`, `prob=1.0`, code-mixed Hindi+English transcript intact. **30 s max duration** on REST. |
+| **Planner (LLM)** | `POST https://api.sarvam.ai/v2/chat/completions`<br>Header: `api-subscription-key` | `model=sarvam-105b`, `reasoning_effort=null`, `temperature=0`, `max_tokens=2048`, `response_format={"type":"json_object"}` (schema in system prompt + strict Pydantic validation + 1 repair retry). | **Verified live (25 Dec 2026):** `reasoning_effort="low"` + `strict: true` looped 878 lines of whitespace to `finish=length` (`4618 ms`, JSON_FAIL). `reasoning_effort=null` + `json_schema` succeeded in `1025 ms` but filled `"now"` into note time fields. `reasoning_effort=null` + `json_object` succeeded cleanly in **`415 ms`** with `null` time fields! |
+| **TTS (Bulbul)** | `POST https://api.sarvam.ai/text-to-speech`<br>Header: `api-subscription-key` | `model=bulbul:v3`, `speaker=shubh`, `text`, `language_code` (`mixed` → `hi-IN`), `output_audio_codec=wav`. | **Verified live (25 Dec 2026):** `{text, language_code}` works directly (`776 ms`, `120,466` bytes WAV). No legacy `inputs`/`target_language_code` needed. **2,500 chars max** on REST. |
 
 ---
 
@@ -222,8 +222,8 @@ All routes (except `GET /health`, `GET /`, static assets, and `POST /api/auth/lo
 
 ---
 
-## 10. Open Items to Verify in T1 (`scripts/sarvam_smoke.py`)
+## 10. Verified T1 Results (25 Dec 2026)
 
-1. Sarvam REST TTS payload format: confirm live whether `POST /text-to-speech` expects `{text, language_code}` (current `docs.sarvam.ai`) or still accepts legacy `{inputs, target_language_code}` (ARYA's `voice/app.py`).
-2. `sarvam-105b` `reasoning_effort` + `temperature` + `strict: true` JSON schema behavior (nullable fields, `time_phrase`, `refusals[]`, explicit `max_tokens`).
-3. `bulbul:v3` Marathi (`mr-IN`) speaker quality (checked by ear).
+1. **TTS payload format:** Verified `{text, language_code}` on `POST /text-to-speech` (`bulbul:v3`, `776 ms`, `120,466` bytes WAV). Legacy `inputs`/`target_language_code` not needed.
+2. **`sarvam-105b` JSON mode:** Verified `reasoning_effort=null` + `temperature=0` + `response_format={"type":"json_object"}` (**415 ms**, clean `null` fields). Avoid `reasoning_effort="low"` + `strict: true` (emitted 878 lines of whitespace to `max_tokens=2048` and hit `JSONDecodeError`).
+3. **Remaining manual check:** Listen to `bulbul:v3` Marathi (`mr-IN`) output by ear during UI QA (29 Dec).

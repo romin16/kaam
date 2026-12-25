@@ -32,7 +32,8 @@ class Settings:
     stt_model: str = "saaras:v4"
     llm_model: str = "sarvam-105b"
     llm_max_tokens: int = 2048
-    llm_reasoning_effort: str | None = "low"
+    llm_reasoning_effort: str | None = None
+    llm_response_format: str = "json_object"
     tts_model: str = "bulbul:v3"
     tts_speaker: str = "shubh"
     tts_codec: str = "wav"
@@ -52,8 +53,11 @@ class Settings:
 
 def load_settings() -> Settings:
     load_dotenv(ROOT / ".env", override=False)
-    raw_effort = os.getenv("KAAM_LLM_REASONING_EFFORT", "low").strip().lower()
+    raw_effort = os.getenv("KAAM_LLM_REASONING_EFFORT", "none").strip().lower()
     effort = None if raw_effort in {"", "none", "null", "off"} else raw_effort
+    resp_fmt = os.getenv("KAAM_LLM_RESPONSE_FORMAT", "json_object").strip().lower()
+    if resp_fmt not in {"json_object", "json_schema"}:
+        resp_fmt = "json_object"
     db_raw = Path(os.getenv("KAAM_DB_PATH", "data/kaam.db"))
     art_raw = Path(os.getenv("KAAM_ARTIFACTS_DIR", "data/artifacts"))
     return Settings(
@@ -71,6 +75,7 @@ def load_settings() -> Settings:
         llm_model=os.getenv("KAAM_LLM_MODEL", "sarvam-105b").strip() or "sarvam-105b",
         llm_max_tokens=max(256, int(os.getenv("KAAM_LLM_MAX_TOKENS", "2048"))),
         llm_reasoning_effort=effort,
+        llm_response_format=resp_fmt,
         tts_model=os.getenv("KAAM_TTS_MODEL", "bulbul:v3").strip() or "bulbul:v3",
         tts_speaker=os.getenv("KAAM_TTS_SPEAKER", "shubh").strip().lower() or "shubh",
         tts_codec=os.getenv("KAAM_TTS_CODEC", "wav").strip().lower() or "wav",

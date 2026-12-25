@@ -16,11 +16,11 @@ Format: **Decision** · **Alternative(s)** · **Why** · **Status**
 - **Why:** Guarantees zero unapproved execution, eliminates hallucinated "Done!" claims, prevents prompt-injection privilege escalation (no `approve`/`status` field in the JSON schema), and makes every stage independently unit-testable with mocked HTTP responses.
 - **Status:** Fixed decision (accepted).
 
-## D03 — Structured JSON Schema (`response_format`) Instead of Tool Calling
-- **Decision:** Call `POST /v2/chat/completions` on `sarvam-105b` with `response_format: { type: "json_schema", strict: true }` returning a flat `PlannerOutput` object.
-- **Alternative:** OpenAI-style `tools` / `function` calling.
-- **Why:** A single voice note can contain multiple tasks, a correction (`"nahi, 5 baje"`), chit-chat, or a refusal. One strict JSON schema models `intent`, `proposals[]`, `refusal_reason`, and `user_message` cleanly in a single round-trip with no tool-call dispatch loop.
-- **Status:** Accepted (verify `strict: true` nullable union compatibility in Ticket 1).
+## D03 — `json_object` + `reasoning_effort: null` + Strict Pydantic Validation (Updated After T1)
+- **Decision:** Call `POST /v2/chat/completions` on `sarvam-105b` with `reasoning_effort: null`, `temperature: 0`, `max_tokens: 2048`, `response_format: { type: "json_object" }`, compact schema in the system prompt, strict Pydantic validation (`extra="forbid"`), and 1 repair retry on invalid JSON.
+- **Alternative:** (a) `reasoning_effort: "low"` + `strict: true` `json_schema`; (b) `reasoning_effort: null` + `strict: true` `json_schema`; (c) OpenAI-style tool calling.
+- **Why:** Verified live in `T1` (`scripts/sarvam_smoke.py`, 25 Dec 2026): `low` + `json_schema` emitted 878 lines of trailing whitespace to `finish=length` (`4618 ms`, `JSONDecodeError`); `null` + `json_schema` worked (`1025 ms`) but spuriously populated `"now"` and a timestamp on a note; `null` + `json_object` returned clean, schema-exact JSON with proper `null` time fields in **`415 ms`**.
+- **Status:** Verified live & accepted (25 Dec 2026). Re-benchmark against `json_schema` on all 32 eval cases on 28 Dec.
 
 ## D04 — REST STT Capped at 28 Seconds (Safety Margin Under 30 s Limit)
 - **Decision:** Use Sarvam REST `POST /speech-to-text` (`saaras:v4`, `mode=codemix`, `language_code=unknown`) with a **28 s client recording cap** + countdown timer and a **≤30 s server duration guard**.
