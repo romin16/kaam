@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kaam — Voice to Action</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div>
+        <h1>Kaam</h1>
+        <p class="subtitle">Speak in Hindi, Marathi, English, or a mix. Approve before anything runs.</p>
+      </div>
+      <span id="status-pill" class="pill pill-muted">Checking…</span>
+    </header>
+
+    <section id="login-box" class="card hidden">
+      <h2>Demo Passcode</h2>
+      <form id="login-form" class="row">
+        <input id="passcode-input" type="password" placeholder="Enter shared passcode" autocomplete="current-password" required />
+        <button type="submit" class="btn btn-primary">Unlock</button>
+      </form>
+      <p id="login-error" class="error-text"></p>
+    </section>
+
+    <section id="workspace" class="hidden">
+      <section class="card recorder-card">
+        <div class="recorder-row">
+          <button id="mic-btn" type="button" class="mic-btn">Record (max 28s)</button>
+          <button id="stop-tts-btn" type="button" class="btn btn-ghost hidden">Stop Voice</button>
+          <span id="timer-label" class="timer">00 / 28s</span>
+        </div>
+        <div class="progress-track">
+          <div id="timer-bar" class="progress-bar"></div>
+        </div>
+        <p id="mic-status" class="muted">Tap Record, speak your note, tap Stop.</p>
+
+        <form id="text-form" class="row text-fallback">
+          <input id="text-input" type="text" maxlength="2000" placeholder="Or type a note (e.g. Note down buy milk and eggs)" />
+          <button id="text-send-btn" type="submit" class="btn">Send</button>
+        </form>
+      </section>
+
+      <section id="reply-box" class="card reply-card hidden">
+        <div class="reply-head">
+          <span class="label">Latest Turn</span>
+          <span id="latency-label" class="muted small"></span>
+        </div>
+        <p id="transcript-text" class="transcript"></p>
+        <p id="reply-text" class="reply-text"></p>
+        <div id="refusals-list" class="refusals"></div>
+      </section>
+
+      <section class="section">
+        <h2>Tasks</h2>
+        <div id="tasks-list" class="stack"></div>
+      </section>
+
+      <section class="section">
+        <h2>Saved Notes (Verified)</h2>
+        <div id="notes-list" class="stack"></div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
