@@ -1,4 +1,4 @@
-"""FastAPI shell for Kaam (thin end-to-end voice-to-note slice)."""
+"""FastAPI shell for Kaam — all 5 verified actions, approval/edit/retry/cancel, session scoping."""
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from kaam.config import ROOT, Settings, load_settings
-from kaam.executor import execute_task
-from kaam.models import resolve_reply_language
+from kaam.executor import build_task_links, execute_task, safe_artifact_path
+from kaam.models import Proposal, resolve_reply_language
 from kaam.replies import cancelled_reply, failed_reply, turn_reply, verified_done_reply
 from kaam.sarvam.planner import PlannerError, SarvamPlannerClient
 from kaam.sarvam.stt import STTError, SaarasClient
@@ -32,7 +32,7 @@ from kaam.store import (
     NotFoundError,
 )
 from kaam.time_ist import now_ist, now_ist_iso
-from kaam.validator import validate_planner_output
+from kaam.validator import validate_planner_output, validate_proposal
 from kaam.verifier import verify_task
 from kaam.voice_utils import is_known_hallucination, load_stt_settings, measure_audio
 
@@ -42,11 +42,17 @@ logger = logging.getLogger("kaam.app")
 SESSION_COOKIE = "kaam_session"
 AUTH_COOKIE = "kaam_auth"
 STATIC_DIR = ROOT / "static"
-NOTES_ONLY_SLICE = True
+NOTES_ONLY_SLICE = False
 
 
 def _err(code: str, message: str, status_code: int) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message, "details": {}}}, status_code=status_code)
+
+
+def _enrich_task(task: dict[str, Any]) -> dict[str, Any]:
+    out = dict(task)
+    out["links"] = build_task_links(task)
+    return out
 
 
 class LoginRequest(BaseModel):
@@ -66,8 +72,47 @@ class CancelRequest(BaseModel):
     expected_version: int = Field(ge=1)
 
 
+class PatchTaskRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+    patch: dict[str, Any]
+
+
 class TTSRequest(BaseModel):
     reply_id: str = Field(min_length=1, max_length=80)
+
+
+def _reconcile_running_tasks(store: KaamStore, artifacts_dir) -> None:
+    """Idempotent boot recovery: verify orphaned running tasks or mark failed."""
+    for task in store.list_running_tasks():
+        action = task["action_type"]
+        if action == "note":
+            row = store.get_note_by_task(task["id"])
+            ref = row["id"] if row else ""
+        elif action in {"reminder", "calendar_event"}:
+            ref = f"{task['id']}.ics"
+        else:
+            ref = str(task.get("artifact_ref") or "")
+        check = verify_task(store, task, artifact_ref=ref, artifacts_dir=artifacts_dir)
+        if check.ok:
+            kind = str(check.evidence.get("artifact_kind") or "note_row")
+            store.complete_verified(
+                session_id=task["session_id"],
+                task_id=task["id"],
+                artifact_kind=kind,
+                artifact_ref=ref,
+                evidence=check.evidence,
+                actor="recovery",
+            )
+            logger.info("recovery_verified task_id=%s", task["id"])
+        else:
+            store.mark_failed(
+                session_id=task["session_id"],
+                task_id=task["id"],
+                error_code="interrupted_on_restart",
+                error_detail="Server restarted before this action finished; please retry.",
+                actor="recovery",
+            )
+            logger.warning("recovery_failed task_id=%s reason=%s", task["id"], check.reason)
 
 
 def create_app(
@@ -83,6 +128,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = KaamStore(cfg.db_path)
+        _reconcile_running_tasks(store, cfg.artifacts_dir)
         stt = stt_client or SaarasClient(api_key=cfg.sarvam_api_key, model=cfg.stt_model)
         planner = planner_client or SarvamPlannerClient(
             api_key=cfg.sarvam_api_key,
@@ -129,7 +175,11 @@ def create_app(
     def _auth_token() -> str:
         return hmac.new(cfg.demo_passcode.encode("utf-8"), b"kaam-auth-v1", "sha256").hexdigest()
 
-    def _require_session(request: Request, response: Response) -> str:
+    def _is_https(request: Request) -> bool:
+        proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+        return proto == "https" or request.url.scheme == "https"
+
+    def get_session(request: Request, response: Response) -> str:
         if cfg.passcode_required:
             cookie = request.cookies.get(AUTH_COOKIE, "")
             if not cookie or not hmac.compare_digest(cookie, _auth_token()):
@@ -142,13 +192,10 @@ def create_app(
                 session_id,
                 httponly=True,
                 samesite="lax",
-                secure=request.url.scheme == "https",
+                secure=_is_https(request),
                 max_age=7 * 86400,
             )
         return session_id
-
-    def get_session(request: Request, response: Response) -> str:
-        return _require_session(request, response)
 
     @app.exception_handler(PermissionError)
     async def _perm_error(_: Request, exc: PermissionError) -> JSONResponse:
@@ -191,16 +238,47 @@ def create_app(
         }
 
     @app.post("/api/auth/login")
-    async def login(payload: LoginRequest, request: Request, response: Response) -> JSONResponse:
+    async def login(payload: LoginRequest, request: Request) -> JSONResponse:
         if cfg.passcode_required and not hmac.compare_digest(payload.passcode, cfg.demo_passcode):
             return _err("invalid_passcode", "Wrong passcode.", 401)
         session_id = request.cookies.get(SESSION_COOKIE, "").strip() or str(uuid.uuid4())
         res = JSONResponse({"ok": True, "session_id": session_id})
-        secure = request.url.scheme == "https"
+        secure = _is_https(request)
         if cfg.passcode_required:
             res.set_cookie(AUTH_COOKIE, _auth_token(), httponly=True, samesite="lax", secure=secure, max_age=7 * 86400)
         res.set_cookie(SESSION_COOKIE, session_id, httponly=True, samesite="lax", secure=secure, max_age=7 * 86400)
         return res
+
+    def _exec_and_verify(store: KaamStore, task: dict[str, Any], lang: str, session_id: str) -> dict[str, Any]:
+        try:
+            exec_res = execute_task(store, task, artifacts_dir=cfg.artifacts_dir)
+            check = verify_task(store, task, artifact_ref=exec_res.artifact_ref, artifacts_dir=cfg.artifacts_dir)
+            if check.ok:
+                done_task = store.complete_verified(
+                    session_id=session_id,
+                    task_id=task["id"],
+                    artifact_kind=exec_res.artifact_kind,
+                    artifact_ref=exec_res.artifact_ref,
+                    evidence=check.evidence,
+                )
+                reply = store.create_reply(session_id, verified_done_reply(lang, done_task), lang)  # type: ignore[arg-type]
+                return {"task": _enrich_task(done_task), "reply_id": reply["id"], "reply_text": reply["text"]}
+            failed = store.mark_failed(
+                session_id=session_id,
+                task_id=task["id"],
+                error_code="verification_failed",
+                error_detail=check.reason,
+            )
+        except Exception as exc:
+            logger.exception("exec_failed task_id=%s", task["id"])
+            failed = store.mark_failed(
+                session_id=session_id,
+                task_id=task["id"],
+                error_code="execution_error",
+                error_detail=type(exc).__name__,
+            )
+        reply = store.create_reply(session_id, failed_reply(lang), lang)  # type: ignore[arg-type]
+        return {"task": _enrich_task(failed), "reply_id": reply["id"], "reply_text": reply["text"]}
 
     async def _run_plan_turn(
         *,
@@ -219,12 +297,23 @@ def create_app(
         planner: SarvamPlannerClient = app_state.planner
         current_dt = now_ist()
         current_iso = current_dt.isoformat()
+        open_tasks = store.list_open_tasks(session_id)
+        planner_context = [
+            {
+                "id": t["id"],
+                "action_type": t["action_type"],
+                "status": t["status"],
+                "title": t["title"],
+                "due_at_ist": t["due_at_ist"],
+            }
+            for t in open_tasks
+        ]
 
         t_plan = time.perf_counter()
         plan_res = await planner.plan(
             transcript=transcript,
             now_ist=current_iso,
-            open_tasks=[],
+            open_tasks=planner_context,
             notes_only_slice=NOTES_ONLY_SLICE,
         )
         plan_ms = round((time.perf_counter() - t_plan) * 1000)
@@ -234,6 +323,7 @@ def create_app(
             plan_res.plan,
             transcript=transcript,
             now_ist_dt=current_dt,
+            open_tasks=open_tasks,
             notes_only_slice=NOTES_ONLY_SLICE,
         )
         val_ms = round((time.perf_counter() - t_val) * 1000)
@@ -288,13 +378,39 @@ def create_app(
             if idempotency_key:
                 cached = store.get_turn_by_idempotency(session_id, idempotency_key)
                 if cached is not None:
+                    cached["tasks"] = [_enrich_task(t) for t in cached["tasks"]]
                     return cached
             raise
 
-        created_tasks: list[dict[str, Any]] = []
+        open_by_id = {t["id"]: t for t in open_tasks}
+        mutated_tasks: list[dict[str, Any]] = []
         for item in validated:
-            created_tasks.append(
-                store.create_and_validate_task(
+            if item.operation == "update" and item.target_task_id in open_by_id:
+                existing = open_by_id[item.target_task_id]
+                updated = store.update_task(
+                    session_id=session_id,
+                    task_id=existing["id"],
+                    expected_version=existing["version"],
+                    title=item.title,
+                    payload=item.payload,
+                    target_status=item.status,
+                    due_at_ist=item.due_at_ist,
+                    missing_fields=item.missing_fields,
+                    clarification_prompt=item.clarification_prompt,
+                    actor="system",
+                    turn_id=turn_id,
+                )
+                mutated_tasks.append(_enrich_task(updated))
+            elif item.operation == "cancel" and item.target_task_id in open_by_id:
+                existing = open_by_id[item.target_task_id]
+                cancelled = store.cancel_task(
+                    session_id=session_id,
+                    task_id=existing["id"],
+                    expected_version=existing["version"],
+                )
+                mutated_tasks.append(_enrich_task(cancelled))
+            else:
+                created = store.create_and_validate_task(
                     session_id=session_id,
                     turn_id=turn_id,
                     action_type=item.action_type,
@@ -305,8 +421,9 @@ def create_app(
                     missing_fields=item.missing_fields,
                     clarification_prompt=item.clarification_prompt,
                 )
-            )
-        logger.info("turn_done source=%s outcome=%s tasks=%s refusals=%s latency=%s", source, outcome, len(created_tasks), len(refusals), latency_ms)
+                mutated_tasks.append(_enrich_task(created))
+
+        logger.info("turn_done source=%s outcome=%s tasks=%s refusals=%s latency=%s", source, outcome, len(mutated_tasks), len(refusals), latency_ms)
         return {
             "turn_id": turn_id,
             "source": source,
@@ -317,7 +434,7 @@ def create_app(
             "reply_text": reply["text"],
             "refusals": refusals,
             "latency_ms": latency_ms,
-            "tasks": created_tasks,
+            "tasks": mutated_tasks,
         }
 
     @app.post("/api/turns/text")
@@ -331,6 +448,7 @@ def create_app(
         if idempotency_key:
             cached = store.get_turn_by_idempotency(session_id, idempotency_key)
             if cached is not None:
+                cached["tasks"] = [_enrich_task(t) for t in cached["tasks"]]
                 return cached
         store.consume_daily_quota(cfg.daily_cap)
         t0 = time.perf_counter()
@@ -357,6 +475,7 @@ def create_app(
         if idempotency_key:
             cached = store.get_turn_by_idempotency(session_id, idempotency_key)
             if cached is not None:
+                cached["tasks"] = [_enrich_task(t) for t in cached["tasks"]]
                 return cached
 
         t0 = time.perf_counter()
@@ -387,7 +506,7 @@ def create_app(
             return _err("stt_error", str(exc), exc.status_code)
 
         if not stt_res.transcript or is_known_hallucination(stt_res.transcript, metrics, request.app.state.stt_settings):
-            reply_text = "Didn't catch any speech. Hold the mic and try again."
+            reply_text = "Didn't catch any speech. Tap the mic and try again."
             reply = store.create_reply(session_id, reply_text, "en-IN")
             latency = {"stt_ms": stt_res.latency_ms, "plan_ms": 0, "validate_ms": 0, "total_ms": round((time.perf_counter() - t0) * 1000)}
             turn_id = store.create_turn(
@@ -440,7 +559,7 @@ def create_app(
         session_id: str = Depends(get_session),
     ) -> dict[str, Any]:
         store: KaamStore = request.app.state.store
-        return {"tasks": store.list_tasks(session_id, status), "now_ist": now_ist_iso()}
+        return {"tasks": [_enrich_task(t) for t in store.list_tasks(session_id, status)], "now_ist": now_ist_iso()}
 
     @app.get("/api/tasks/{task_id}")
     async def get_task(
@@ -449,9 +568,76 @@ def create_app(
         session_id: str = Depends(get_session),
     ) -> dict[str, Any]:
         store: KaamStore = request.app.state.store
-        task = store.get_task(session_id, task_id)
+        task = _enrich_task(store.get_task(session_id, task_id))
         events = store.list_task_events(session_id, task_id)
         return {"task": task, "events": events}
+
+    @app.patch("/api/tasks/{task_id}")
+    async def patch_task(
+        task_id: str,
+        body: PatchTaskRequest,
+        request: Request,
+        session_id: str = Depends(get_session),
+    ) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        existing = store.get_task(session_id, task_id)
+        if existing["status"] in {"running", "done", "cancelled"}:
+            raise ConflictError(f"Cannot edit task in status '{existing['status']}'.")
+        p = dict(existing["payload"])
+        patch = body.patch
+        title = str(patch.get("title", existing["title"])).strip()[:120]
+
+        date_ist = patch.get("date_ist")
+        time_ist = patch.get("time_ist")
+        end_time_ist = patch.get("end_time_ist")
+        if not date_ist:
+            raw_dt = p.get("due_at_ist") or p.get("start_at_ist")
+            if isinstance(raw_dt, str) and "T" in raw_dt:
+                date_ist = raw_dt.split("T", 1)[0]
+                if not time_ist:
+                    time_ist = raw_dt.split("T", 1)[1][:5]
+        if not end_time_ist and isinstance(p.get("end_at_ist"), str) and "T" in p["end_at_ist"] and not p.get("defaulted_duration"):
+            end_time_ist = p["end_at_ist"].split("T", 1)[1][:5]
+
+        action = existing["action_type"]
+        prop = Proposal(
+            operation="update",
+            target_task_id=task_id,
+            action_type=action,
+            title=title,
+            time_phrase=None,
+            date_ist=str(date_ist) if date_ist else None,
+            time_ist=str(time_ist) if time_ist else None,
+            end_time_ist=str(end_time_ist) if end_time_ist else None,
+            time_confidence="exact" if (date_ist and time_ist) else "missing",
+            location=str(patch.get("location", p.get("location") or "")) or None,
+            recipient_name=str(patch.get("recipient_name", p.get("recipient_name") or "")) or None,
+            recipient_phone=str(patch["recipient_phone"]) if "recipient_phone" in patch and patch["recipient_phone"] else p.get("recipient_phone"),
+            to_email=str(patch["to_email"]) if "to_email" in patch and patch["to_email"] else p.get("to_email"),
+            subject=str(patch.get("subject", p.get("subject") or "")) or None,
+            message=str(patch.get("message", p.get("message") or "")) or None,
+            body=str(patch.get("body", p.get("body") or "")) if ("body" in patch or p.get("body") is not None) else None,
+            checklist=list(patch["checklist"]) if isinstance(patch.get("checklist"), list) else list(p.get("checklist") or []),
+            alarm_minutes_before=int(patch["alarm_minutes_before"]) if "alarm_minutes_before" in patch and patch["alarm_minutes_before"] is not None else p.get("alarm_minutes_before"),
+        )
+        # User edits via UI pick explicit date/time -> bypass transcript substring check.
+        validated = validate_proposal(prop, transcript="", now_ist_dt=now_ist())
+        updated = store.update_task(
+            session_id=session_id,
+            task_id=task_id,
+            expected_version=body.expected_version,
+            title=validated.title,
+            payload=validated.payload,
+            target_status=validated.status,
+            due_at_ist=validated.due_at_ist,
+            missing_fields=validated.missing_fields,
+            clarification_prompt=validated.clarification_prompt,
+            actor="user",
+        )
+        lang = resolve_reply_language(store.get_turn_lang(session_id, existing["turn_id"]))
+        reply_text = "Updated — please review and approve." if updated["status"] == "awaiting_approval" else (updated["clarification_prompt"] or "Please add missing details.")
+        reply = store.create_reply(session_id, reply_text, lang)
+        return {"task": _enrich_task(updated), "reply_id": reply["id"], "reply_text": reply["text"]}
 
     @app.post("/api/tasks/{task_id}/approve")
     async def approve_task(
@@ -470,41 +656,28 @@ def create_app(
         )
         lang = resolve_reply_language(store.get_turn_lang(session_id, task["turn_id"]))
         if already_done:
-            reply_text = verified_done_reply(lang, task)
-            reply = store.create_reply(session_id, reply_text, lang)
-            return {"task": task, "reply_id": reply["id"], "reply_text": reply["text"], "idempotent_replay": True}
+            reply = store.create_reply(session_id, verified_done_reply(lang, task), lang)
+            return {"task": _enrich_task(task), "reply_id": reply["id"], "reply_text": reply["text"], "idempotent_replay": True}
+        out = _exec_and_verify(store, task, lang, session_id)
+        logger.info("approve_done task_id=%s status=%s latency_ms=%s", task_id, out["task"]["status"], round((time.perf_counter() - t0) * 1000))
+        return out
 
-        try:
-            exec_res = execute_task(store, task)
-            check = verify_task(store, task, artifact_ref=exec_res.artifact_ref)
-            if check.ok:
-                done_task = store.complete_verified(
-                    session_id=session_id,
-                    task_id=task_id,
-                    artifact_kind=exec_res.artifact_kind,
-                    artifact_ref=exec_res.artifact_ref,
-                    evidence=check.evidence,
-                )
-                reply_text = verified_done_reply(lang, done_task)
-                reply = store.create_reply(session_id, reply_text, lang)
-                logger.info("approve_verified task_id=%s latency_ms=%s", task_id, round((time.perf_counter() - t0) * 1000))
-                return {"task": done_task, "reply_id": reply["id"], "reply_text": reply["text"]}
-            failed = store.mark_failed(
-                session_id=session_id,
-                task_id=task_id,
-                error_code="verification_failed",
-                error_detail=check.reason,
-            )
-        except Exception as exc:
-            logger.exception("approve_exec_failed task_id=%s", task_id)
-            failed = store.mark_failed(
-                session_id=session_id,
-                task_id=task_id,
-                error_code="execution_error",
-                error_detail=type(exc).__name__,
-            )
-        reply = store.create_reply(session_id, failed_reply(lang), lang)
-        return {"task": failed, "reply_id": reply["id"], "reply_text": reply["text"]}
+    @app.post("/api/tasks/{task_id}/retry")
+    async def retry_task(
+        task_id: str,
+        payload: ApproveRequest,
+        request: Request,
+        session_id: str = Depends(get_session),
+    ) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        task = store.begin_retry(
+            session_id=session_id,
+            task_id=task_id,
+            expected_version=payload.expected_version,
+            expected_hash=payload.payload_hash,
+        )
+        lang = resolve_reply_language(store.get_turn_lang(session_id, task["turn_id"]))
+        return _exec_and_verify(store, task, lang, session_id)
 
     @app.post("/api/tasks/{task_id}/cancel")
     async def cancel_task(
@@ -517,12 +690,40 @@ def create_app(
         task = store.cancel_task(session_id=session_id, task_id=task_id, expected_version=payload.expected_version)
         lang = resolve_reply_language(store.get_turn_lang(session_id, task["turn_id"]))
         reply = store.create_reply(session_id, cancelled_reply(lang, task["title"]), lang)
-        return {"task": task, "reply_id": reply["id"], "reply_text": reply["text"]}
+        return {"task": _enrich_task(task), "reply_id": reply["id"], "reply_text": reply["text"]}
+
+    @app.get("/api/tasks/{task_id}/artifact")
+    async def download_artifact(
+        task_id: str,
+        request: Request,
+        session_id: str = Depends(get_session),
+    ):
+        store: KaamStore = request.app.state.store
+        task = store.get_task(session_id, task_id)
+        if task["status"] != "done" or task["artifact_kind"] != "ics_file" or not task["artifact_ref"]:
+            raise NotFoundError("No verified calendar file for this task")
+        try:
+            path = safe_artifact_path(cfg.artifacts_dir, str(task["artifact_ref"]))
+        except ValueError as exc:
+            raise NotFoundError(str(exc)) from exc
+        if not path.is_file():
+            raise NotFoundError("Calendar file not found on disk")
+        return FileResponse(
+            path,
+            media_type="text/calendar; charset=utf-8",
+            filename=f"kaam-{task['id'][:8]}.ics",
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     @app.get("/api/notes")
     async def list_notes(request: Request, session_id: str = Depends(get_session)) -> dict[str, Any]:
         store: KaamStore = request.app.state.store
         return {"notes": store.list_notes(session_id)}
+
+    @app.get("/api/turns")
+    async def list_turns(request: Request, limit: int = 20, session_id: str = Depends(get_session)) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        return {"turns": store.list_turns(session_id, limit)}
 
     @app.post("/api/tts")
     async def synthesize_reply(

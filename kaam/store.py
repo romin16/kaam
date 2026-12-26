@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     session_id           TEXT NOT NULL,
     turn_id              TEXT NOT NULL REFERENCES turns(id),
     action_type          TEXT NOT NULL CHECK (action_type IN (
-                             'reminder', 'calendar_event', 'whatsapp_draft', 'note'
+                             'reminder', 'calendar_event', 'whatsapp_draft', 'email_draft', 'note'
                          )),
     status               TEXT NOT NULL CHECK (status IN (
                              'draft', 'needs_input', 'awaiting_approval',
@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     approved_at          TEXT,
     approved_version     INTEGER,
     approved_hash        TEXT,
-    artifact_kind        TEXT CHECK (artifact_kind IN ('ics_file', 'wa_link', 'note_row') OR artifact_kind IS NULL),
+    artifact_kind        TEXT CHECK (artifact_kind IN ('ics_file', 'wa_link', 'email_link', 'note_row') OR artifact_kind IS NULL),
     artifact_ref         TEXT,
     verified_at          TEXT,
     error_code           TEXT,
@@ -246,8 +246,76 @@ class KaamStore:
             conn = self._connect()
             try:
                 conn.executescript(SCHEMA_SQL)
+                self._migrate_legacy_tasks_table(conn)
             finally:
                 conn.close()
+
+    @staticmethod
+    def _migrate_legacy_tasks_table(conn: sqlite3.Connection) -> None:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'"
+        ).fetchone()
+        if not row or not row["sql"]:
+            return
+        ddl = str(row["sql"])
+        if "'email_draft'" in ddl and "'email_link'" in ddl:
+            return
+        conn.execute("PRAGMA foreign_keys=OFF;")
+        conn.execute("PRAGMA legacy_alter_table=ON;")
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            conn.execute("ALTER TABLE tasks RENAME TO tasks_legacy_m1;")
+            conn.execute(
+                """CREATE TABLE tasks (
+                    id                   TEXT PRIMARY KEY,
+                    session_id           TEXT NOT NULL,
+                    turn_id              TEXT NOT NULL REFERENCES turns(id),
+                    action_type          TEXT NOT NULL CHECK (action_type IN (
+                                             'reminder', 'calendar_event', 'whatsapp_draft', 'email_draft', 'note'
+                                         )),
+                    status               TEXT NOT NULL CHECK (status IN (
+                                             'draft', 'needs_input', 'awaiting_approval',
+                                             'running', 'done', 'failed', 'cancelled'
+                                         )),
+                    version              INTEGER NOT NULL DEFAULT 1,
+                    title                TEXT NOT NULL,
+                    payload_json         TEXT NOT NULL,
+                    payload_hash         TEXT NOT NULL,
+                    due_at_ist           TEXT,
+                    missing_fields_json  TEXT NOT NULL DEFAULT '[]',
+                    clarification_prompt TEXT,
+                    approved_at          TEXT,
+                    approved_version     INTEGER,
+                    approved_hash        TEXT,
+                    artifact_kind        TEXT CHECK (artifact_kind IN ('ics_file', 'wa_link', 'email_link', 'note_row') OR artifact_kind IS NULL),
+                    artifact_ref         TEXT,
+                    verified_at          TEXT,
+                    error_code           TEXT,
+                    error_detail         TEXT,
+                    created_at           TEXT NOT NULL,
+                    updated_at           TEXT NOT NULL,
+                    CHECK (status != 'done' OR (verified_at IS NOT NULL AND artifact_ref IS NOT NULL)),
+                    CHECK (status != 'running' OR (approved_at IS NOT NULL AND approved_version = version AND approved_hash = payload_hash))
+                );"""
+            )
+            conn.execute(
+                """INSERT INTO tasks SELECT
+                    id, session_id, turn_id, action_type, status, version, title, payload_json,
+                    payload_hash, due_at_ist, missing_fields_json, clarification_prompt,
+                    approved_at, approved_version, approved_hash, artifact_kind, artifact_ref,
+                    verified_at, error_code, error_detail, created_at, updated_at
+                   FROM tasks_legacy_m1;"""
+            )
+            conn.execute("DROP TABLE tasks_legacy_m1;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_session_status ON tasks(session_id, status, updated_at DESC);")
+            conn.execute("COMMIT;")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.execute("PRAGMA legacy_alter_table=OFF;")
+            conn.execute("PRAGMA foreign_keys=ON;")
 
     def check_health(self) -> bool:
         try:
@@ -492,6 +560,168 @@ class KaamStore:
             )
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _decode_task(row)
+
+    def list_turns(self, session_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(100, int(limit)))
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM turns WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
+                (session_id, safe_limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [
+            {
+                "turn_id": r["id"],
+                "source": r["source"],
+                "detected_lang": r["detected_lang"],
+                "transcript": r["transcript"],
+                "outcome": r["outcome"],
+                "refusals": json.loads(r["refusals_json"]),
+                "latency_ms": json.loads(r["latency_ms_json"]),
+                "reply_id": r["reply_id"],
+                "reply_text": r["reply_text"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def list_open_tasks(self, session_id: str) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """SELECT * FROM tasks
+                   WHERE session_id = ? AND status IN ('draft', 'needs_input', 'awaiting_approval')
+                   ORDER BY updated_at DESC LIMIT 20""",
+                (session_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [_decode_task(r) for r in rows]
+
+    def list_running_tasks(self) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT * FROM tasks WHERE status = 'running'").fetchall()
+        finally:
+            conn.close()
+        return [_decode_task(r) for r in rows]
+
+    def update_task(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        expected_version: int,
+        title: str,
+        payload: dict[str, Any],
+        target_status: TaskStatus,
+        due_at_ist: str | None = None,
+        missing_fields: list[str] | None = None,
+        clarification_prompt: str | None = None,
+        actor: str = "user",
+        turn_id: str | None = None,
+    ) -> dict[str, Any]:
+        ts = now_ist_iso()
+        p_json = canonical_json(payload)
+        p_hash = payload_hash(payload)
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ? AND session_id = ?",
+                (task_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Task not found")
+            if row["status"] in {"running", "done", "cancelled"}:
+                raise ConflictError(f"Cannot edit task in status '{row['status']}'.")
+            if row["version"] != expected_version:
+                raise ConflictError("Task changed since it was shown; reload and try again.")
+            if target_status not in ALLOWED_TRANSITIONS[row["status"]]:
+                raise InvalidTransitionError(f"{row['status']} -> {target_status} is not allowed")
+            new_version = int(row["version"]) + 1
+            conn.execute(
+                """UPDATE tasks
+                   SET status = ?, version = ?, title = ?, payload_json = ?, payload_hash = ?,
+                       due_at_ist = ?, missing_fields_json = ?, clarification_prompt = ?,
+                       approved_at = NULL, approved_version = NULL, approved_hash = NULL,
+                       error_code = NULL, error_detail = NULL, updated_at = ?
+                   WHERE id = ? AND session_id = ?""",
+                (
+                    target_status,
+                    new_version,
+                    title,
+                    p_json,
+                    p_hash,
+                    due_at_ist,
+                    json.dumps(missing_fields or [], ensure_ascii=False),
+                    clarification_prompt,
+                    ts,
+                    task_id,
+                    session_id,
+                ),
+            )
+            ev_type = (
+                "validation_needs_input"
+                if target_status == "needs_input"
+                else ("validation_passed" if row["status"] == "needs_input" else "task_updated")
+            )
+            self._append_event(
+                conn,
+                task_id=task_id,
+                turn_id=turn_id or row["turn_id"],
+                event_type=ev_type,
+                from_status=row["status"],
+                to_status=target_status,
+                task_version=new_version,
+                actor=actor,
+                detail={"title": title, "missing_fields": missing_fields or [], "payload_hash": p_hash},
+                ts=ts,
+            )
+            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _decode_task(updated)
+
+    def begin_retry(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        expected_version: int,
+        expected_hash: str,
+    ) -> dict[str, Any]:
+        ts = now_ist_iso()
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ? AND session_id = ?",
+                (task_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Task not found")
+            if row["version"] != expected_version or row["payload_hash"] != expected_hash:
+                raise ConflictError("Task changed since it was shown.")
+            if row["status"] != "failed":
+                raise InvalidTransitionError(f"Only failed tasks can be retried (got {row['status']})")
+            conn.execute(
+                """UPDATE tasks
+                   SET status = 'running', approved_at = ?, approved_version = ?, approved_hash = ?,
+                       error_code = NULL, error_detail = NULL, updated_at = ?
+                   WHERE id = ? AND session_id = ?""",
+                (ts, expected_version, expected_hash, ts, task_id, session_id),
+            )
+            self._append_event(
+                conn,
+                task_id=task_id,
+                turn_id=row["turn_id"],
+                event_type="execution_retried",
+                from_status="failed",
+                to_status="running",
+                task_version=row["version"],
+                actor="user",
+                detail={"approved_hash": expected_hash},
+                ts=ts,
+            )
+            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _decode_task(updated)
 
     def get_task(self, session_id: str, task_id: str) -> dict[str, Any]:
         conn = self._connect()

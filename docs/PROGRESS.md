@@ -40,4 +40,29 @@
 - Optional final single full `uv run python -m evals.run --live` before 30 Dec submission to confirm zero regressions across all 35 cases after prompt tweaks.
 
 ### Next Step
-- **M2:** Five actions (`reminder` `.ics` + Google Calendar link, `calendar_event` `.ics` + Google Calendar link, `whatsapp_draft` `wa.me`, `email_draft` compose link, `note`), full `PATCH` edit / `cancel` / `retry` / boot recovery, verifier read-back for every artifact, and live app wiring (`NOTES_ONLY_SLICE = False`).
+- **M3:** `Dockerfile` with `ffmpeg`, `.dockerignore`, full `README.md`, deploy-readiness verification (passcode, per-session isolation matrix, daily cap, `KAAM_ALLOWED_ORIGINS`).
+
+---
+
+## M2 — Five Actions, Edit/Retry/Cancel, Verifier (DONE — 26 Dec 2026)
+
+### Done
+- `kaam/store.py`: added `'email_draft'` and `'email_link'` with automatic `PRAGMA legacy_alter_table=ON` SQLite migration (fixed child FK rewrite bug caught by TDD test!). Added `list_open_tasks`, `list_running_tasks`, `update_task` (bumps `version`, clears `approved_*` & `error_*`), `begin_retry`, and `list_turns`.
+- `kaam/executor.py`: implemented all 5 actions:
+  - `reminder` & `calendar_event`: RFC 5545 `.ics` (CRLF `\r\n`, 75-octet UTF-8-safe folding, escaping, `UID`, `DTSTAMP`, UTC `Z`, `VALARM` for reminders) written atomically (`tmp -> fsync -> os.replace`) with UUIDv4 + containment path guard, plus `build_google_calendar_url`.
+  - `whatsapp_draft`: `https://wa.me/<phone>?text=` (or `https://wa.me/?text=` when phone is omitted).
+  - `email_draft`: `mailto:` + Gmail web compose link (`https://mail.google.com/mail/?view=cm&fs=1&...`), never sends.
+  - `note`: idempotent SQLite `notes` upsert keyed by `task_id`.
+- `kaam/verifier.py`: independent read-back verification for all 5 actions (including corrupt `.ics` rejection).
+- `kaam/replies.py`: honesty templates for all 5 actions (`en-IN`, `hi-IN`, `mr-IN`): *"calendar file ready, tap to add"*, *"WhatsApp draft ready, tap to send"*, *"Email draft ready, tap to open"*.
+- `kaam/app.py`: set `NOTES_ONLY_SLICE = False`, added boot-time recovery for orphaned `running` tasks, wired `open_tasks` + `update`/`cancel` corrections into `_run_plan_turn`, added `PATCH /api/tasks/{id}`, `POST /api/tasks/{id}/retry`, `GET /api/tasks/{id}/artifact` (`nosniff`), `GET /api/turns`, and `task["links"]` enrichment.
+- Added TDD test suite `tests/test_m2_actions.py`.
+
+### Test Output
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -v` → `21 passed, 1 warning in 1.23s`
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
+
+### What You Must Check By Hand
+- Import one downloaded `.ics` file into Google Calendar / Windows Calendar and confirm exact IST time and `VALARM`.
+- Tap a generated `wa.me` link and `email_draft` compose link on your phone/laptop to verify pre-filled text.
