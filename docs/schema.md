@@ -10,7 +10,7 @@
 |---|---|
 | **Turn** | One user submission (voice note or text message) processed through STT → Planner → Validator. |
 | **Task** | A single proposed or active unit of work extracted from a Turn. Exactly one `action_type`. |
-| **Action** | The concrete v1 side effect performed for a Task: `reminder`, `calendar_event`, `whatsapp_draft`, or `note`. |
+| **Action** | The concrete v1 side effect performed for a Task: `reminder`, `calendar_event`, `whatsapp_draft`, `email_draft`, or `note`. |
 | **Event** | An immutable, append-only record in `task_events` capturing one state change (or validation/edit/failure note) for a Task. |
 | **Approval** | Explicit user action binding `(task_id, expected_version, payload_hash)` to authorize execution. |
 | **Artifact** | The verified output of executing a Task: an `.ics` file path, a validated `wa.me` URL, or a persisted `notes` row ID. |
@@ -59,7 +59,7 @@ CREATE TABLE tasks (
     session_id           TEXT NOT NULL,                 -- Scopes every read/write for hosted demo
     turn_id              TEXT NOT NULL REFERENCES turns(id),
     action_type          TEXT NOT NULL CHECK (action_type IN (
-                             'reminder', 'calendar_event', 'whatsapp_draft', 'note'
+                             'reminder', 'calendar_event', 'whatsapp_draft', 'email_draft', 'note'
                          )),
     status               TEXT NOT NULL CHECK (status IN (
                              'draft', 'needs_input', 'awaiting_approval',
@@ -75,7 +75,7 @@ CREATE TABLE tasks (
     approved_at          TEXT,                          -- IST +05:30
     approved_version     INTEGER,                       -- Must equal version when executing
     approved_hash        TEXT,                          -- Must equal payload_hash when executing
-    artifact_kind        TEXT CHECK (artifact_kind IN ('ics_file', 'wa_link', 'note_row') OR artifact_kind IS NULL),
+    artifact_kind        TEXT CHECK (artifact_kind IN ('ics_file', 'wa_link', 'email_link', 'note_row') OR artifact_kind IS NULL),
     artifact_ref         TEXT,                          -- '<uuid>.ics' | 'https://wa.me/...' | note id
     verified_at          TEXT,                          -- IST +05:30; non-NULL iff status='done'
     error_code           TEXT,                          -- Safe code when status='failed'
@@ -192,8 +192,9 @@ Canonical serialization for `payload_hash`: `json.dumps(payload, sort_keys=True,
 ```
 - **Required for `awaiting_approval`:** `title` (non-empty, ≤120 chars), `due_at_ist` (valid IST `+05:30`, strictly in the future relative to `now_ist`).
 - **Executor `.ics` output:** RFC 5545 file with `\r\n` (CRLF) line endings, 75-octet line folding, `VERSION:2.0`, `PRODID:-//Kaam//EN`, `UID:<task_id>@kaam.local`, `DTSTAMP` (UTC `Z`), `DTSTART`/`DTEND` (duration 15 min) converted to **UTC `Z`** for universal calendar import, and `VALARM` with `TRIGGER:-PT{alarm_minutes_before}M`. `DESCRIPTION` includes IST display time.
+- **Google Calendar link beside `.ics`:** In addition to writing and verifying `<task_id>.ics`, the API returns a pre-filled `calendar_url` (`https://calendar.google.com/calendar/render?action=TEMPLATE&text=<title>&dates=<startUTC>/<endUTC>&details=<notes>`) so the user can either download the `.ics` file or open Google Calendar directly.
 - **Honesty contract:** `done` means **"calendar file ready, tap to add"**, NEVER **"reminder set"**.
-- **Verifier checks:** File exists, non-empty, starts with `BEGIN:VCALENDAR`, ends with `END:VCALENDAR`, contains `UID:<task_id>@kaam.local`, parsed `DTSTART` equals `due_at_ist` converted to UTC, `VALARM` present, `SUMMARY` matches `title`.
+- **Verifier checks:** File exists, non-empty, starts with `BEGIN:VCALENDAR`, ends with `END:VCALENDAR`, contains `UID:<task_id>@kaam.local`, parsed `DTSTART` equals `due_at_ist` converted to UTC, `VALARM` present, `SUMMARY` matches `title`; `calendar_url` host is `calendar.google.com` with matching UTC `dates`.
 
 ### 3.2 `calendar_event` (`.ics` file)
 ```json
@@ -206,8 +207,9 @@ Canonical serialization for `payload_hash`: `json.dumps(payload, sort_keys=True,
 }
 ```
 - **Required for `awaiting_approval`:** `title`, `start_at_ist` (valid IST `+05:30`, future), `end_at_ist` (if omitted, Validator defaults to `start_at_ist + 60 min` and marks `defaulted_duration: true` in the approval card so the user sees it explicitly!). If supplied, `end_at_ist > start_at_ist`.
+- **Google Calendar link beside `.ics`:** Returns a pre-filled `calendar_url` (`https://calendar.google.com/calendar/render?action=TEMPLATE&text=<title>&dates=<startUTC>/<endUTC>&location=<location>&details=<notes>`) beside the `.ics` download link.
 - **Honesty contract:** `done` means **"calendar file ready, tap to add"**, NEVER **"event added to your calendar"**.
-- **Verifier checks:** Same `.ics` structure checks + `DTSTART`/`DTEND` exact match in UTC + `SUMMARY` + optional `LOCATION`.
+- **Verifier checks:** Same `.ics` structure checks + `DTSTART`/`DTEND` exact match in UTC + `SUMMARY` + optional `LOCATION` + valid `calendar.google.com` `calendar_url`.
 
 ### 3.3 `whatsapp_draft` (`wa.me` tap link)
 ```json
@@ -234,11 +236,26 @@ Canonical serialization for `payload_hash`: `json.dumps(payload, sort_keys=True,
 - **Timestamp:** Optional — notes do not require a date/time.
 - **Verifier checks:** Query `SELECT title, body, checklist FROM notes WHERE task_id = ?`, confirm row exists and fields match canonical payload byte-for-byte.
 
+### 3.5 `email_draft` (Pre-Filled Compose Link — Never Sends)
+```json
+{
+  "to_email": null,
+  "recipient_name": "Boss",
+  "subject": "Leave tomorrow",
+  "body": "Hi, I will be on leave tomorrow (26 Dec)."
+}
+```
+- **Required for `awaiting_approval`:** `subject` (non-empty, ≤200 chars) AND `body` (non-empty, ≤2,000 chars).
+- **`to_email`:** Optional! If supplied, must pass basic email syntax check (otherwise `needs_input`). If `null`, compose link leaves `To:` blank so the user picks the recipient in their mail app. **Planner must never invent an email address.**
+- **Executor output:** Builds a `mailto:<to>?subject=<enc>&body=<enc>` URL (and optional Gmail web compose link `https://mail.google.com/mail/?view=cm&fs=1&to=<enc>&su=<enc>&body=<enc>`). Percent-encoded strictly; never connects to SMTP or any mail API.
+- **Verifier checks:** Scheme is `mailto` (or `https` with host `mail.google.com`), decoded `subject` and `body` match approved payload exactly, and optional `to` matches `to_email`.
+- **Honesty contract:** `done` means **"email draft ready, tap to open"**, NEVER **"email sent"**.
+
 ---
 
 ## 4. Exact Planner JSON Output (`sarvam-105b`)
 
-Sent with `response_format: { "type": "json_schema", "json_schema": { "name": "kaam_plan", "strict": true, "schema": ... } }`.
+Sent with `reasoning_effort: null` (`none`), `temperature: 0`, explicit `max_tokens`, and `response_format: { "type": "json_object" }` (compact example shape in the system prompt). Every response is validated by **Pydantic (`PlannerOutput`, `extra="forbid"`)**; on invalid JSON or validation error, `planner.py` performs **one repair retry** with the validation error and then **fails closed** (zero tasks created).
 
 ### 4.1 Design Rules for the Schema
 - Keep the schema flat and strict (`additionalProperties: false` on every object) to avoid provider schema rejections (lesson from ARYA's `HANDOFF.md`).
@@ -303,7 +320,7 @@ Sent with `response_format: { "type": "json_schema", "json_schema": { "name": "k
           },
           "action_type": {
             "type": "string",
-            "enum": ["reminder", "calendar_event", "whatsapp_draft", "note"]
+            "enum": ["reminder", "calendar_event", "whatsapp_draft", "email_draft", "note"]
           },
           "title": {
             "type": "string",
@@ -342,6 +359,14 @@ Sent with `response_format: { "type": "json_schema", "json_schema": { "name": "k
           "recipient_phone": {
             "type": ["string", "null"],
             "description": "Digits only ONLY if explicitly spoken by user. Never guess or invent."
+          },
+          "to_email": {
+            "type": ["string", "null"],
+            "description": "Email address ONLY if explicitly spoken by user. Never guess or invent."
+          },
+          "subject": {
+            "type": ["string", "null"],
+            "description": "Email subject line for email_draft."
           },
           "message": {
             "type": ["string", "null"],

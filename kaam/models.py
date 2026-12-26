@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ActionType = Literal["reminder", "calendar_event", "whatsapp_draft", "note"]
+ActionType = Literal["reminder", "calendar_event", "whatsapp_draft", "email_draft", "note"]
 TaskStatus = Literal[
     "draft",
     "needs_input",
@@ -23,7 +23,9 @@ PlannerIntent = Literal["actionable", "correction", "chitchat", "refused", "part
 ProposalOp = Literal["create", "update", "cancel"]
 TimeConfidence = Literal["exact", "ambiguous", "missing", "not_needed"]
 
-ALLOWED_ACTIONS: frozenset[str] = frozenset({"reminder", "calendar_event", "whatsapp_draft", "note"})
+ALLOWED_ACTIONS: frozenset[str] = frozenset(
+    {"reminder", "calendar_event", "whatsapp_draft", "email_draft", "note"}
+)
 
 
 def canonical_json(payload: dict[str, Any]) -> str:
@@ -65,6 +67,8 @@ class Proposal(StrictModel):
     location: str | None = None
     recipient_name: str | None = None
     recipient_phone: str | None = None
+    to_email: str | None = None
+    subject: str | None = None
     message: str | None = None
     body: str | None = None
     checklist: list[str] = Field(default_factory=list)
@@ -106,6 +110,8 @@ PLANNER_JSON_SCHEMA: dict[str, Any] = {
                     "location",
                     "recipient_name",
                     "recipient_phone",
+                    "to_email",
+                    "subject",
                     "message",
                     "body",
                     "checklist",
@@ -114,7 +120,10 @@ PLANNER_JSON_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "operation": {"type": "string", "enum": ["create", "update", "cancel"]},
                     "target_task_id": {"type": ["string", "null"]},
-                    "action_type": {"type": "string", "enum": ["reminder", "calendar_event", "whatsapp_draft", "note"]},
+                    "action_type": {
+                        "type": "string",
+                        "enum": ["reminder", "calendar_event", "whatsapp_draft", "email_draft", "note"],
+                    },
                     "title": {"type": "string"},
                     "time_phrase": {"type": ["string", "null"]},
                     "date_ist": {"type": ["string", "null"]},
@@ -125,6 +134,8 @@ PLANNER_JSON_SCHEMA: dict[str, Any] = {
                     "location": {"type": ["string", "null"]},
                     "recipient_name": {"type": ["string", "null"]},
                     "recipient_phone": {"type": ["string", "null"]},
+                    "to_email": {"type": ["string", "null"]},
+                    "subject": {"type": ["string", "null"]},
                     "message": {"type": ["string", "null"]},
                     "body": {"type": ["string", "null"]},
                     "checklist": {"type": "array", "items": {"type": "string"}},

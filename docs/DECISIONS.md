@@ -16,11 +16,11 @@ Format: **Decision** · **Alternative(s)** · **Why** · **Status**
 - **Why:** Guarantees zero unapproved execution, eliminates hallucinated "Done!" claims, prevents prompt-injection privilege escalation (no `approve`/`status` field in the JSON schema), and makes every stage independently unit-testable with mocked HTTP responses.
 - **Status:** Fixed decision (accepted).
 
-## D03 — `json_object` + `reasoning_effort: null` + Strict Pydantic Validation (Updated After T1)
-- **Decision:** Call `POST /v2/chat/completions` on `sarvam-105b` with `reasoning_effort: null`, `temperature: 0`, `max_tokens: 2048`, `response_format: { type: "json_object" }`, compact schema in the system prompt, strict Pydantic validation (`extra="forbid"`), and 1 repair retry on invalid JSON.
+## D03 — `json_object` + `reasoning_effort=none` + Pydantic Validation (Fail Closed)
+- **Decision:** Call `POST /v2/chat/completions` on `sarvam-105b` with `reasoning_effort=none` (`null` in JSON payload), `temperature=0`, explicit `max_tokens: 2048`, and `response_format: { type: "json_object" }` with a compact example shape in the system prompt. **Every response is validated by Pydantic (`PlannerOutput`, `extra="forbid"`).** Invalid JSON or validation failure triggers **one repair retry** with the validation error, then **fails closed** (zero tasks created).
 - **Alternative:** (a) `reasoning_effort: "low"` + `strict: true` `json_schema`; (b) `reasoning_effort: null` + `strict: true` `json_schema`; (c) OpenAI-style tool calling.
-- **Why:** Verified live in `T1` (`scripts/sarvam_smoke.py`, 25 Dec 2026): `low` + `json_schema` emitted 878 lines of trailing whitespace to `finish=length` (`4618 ms`, `JSONDecodeError`); `null` + `json_schema` worked (`1025 ms`) but spuriously populated `"now"` and a timestamp on a note; `null` + `json_object` returned clean, schema-exact JSON with proper `null` time fields in **`415 ms`**.
-- **Status:** Verified live & accepted (25 Dec 2026). Re-benchmark against `json_schema` on all 32 eval cases on 28 Dec.
+- **Why:** Verified live in `T1` (`scripts/sarvam_smoke.py`, 25 Dec 2026): `low` + `json_schema` emitted 878 lines of trailing whitespace to `finish=length` (`4618 ms`, `JSONDecodeError`); `null` + `json_schema` worked (`1025 ms`) but spuriously populated `"now"` and a timestamp on a note; `null` + `json_object` returned clean JSON with proper `null` time fields in **`415 ms`** (and **`364 ms`** live in the browser).
+- **Status:** Verified live & accepted (25 Dec 2026). Re-benchmark on all 32 eval cases on 28 Dec.
 
 ## D04 — REST STT Capped at 28 Seconds (Safety Margin Under 30 s Limit)
 - **Decision:** Use Sarvam REST `POST /speech-to-text` (`saaras:v4`, `mode=codemix`, `language_code=unknown`) with a **28 s client recording cap** + countdown timer and a **≤30 s server duration guard**.
@@ -44,7 +44,6 @@ Format: **Decision** · **Alternative(s)** · **Why** · **Status**
 - **Decision:** Allow `whatsapp_draft` tasks with `recipient_phone: null`. If phone is omitted, build `https://wa.me/?text=<encoded>` and display `recipient_name` on the card so the user taps the link and picks the contact in WhatsApp. Never invent a phone number. Missing `message` still triggers `needs_input`.
 - **Alternative:** Require a 10-digit phone number for every WhatsApp draft (`needs_input` whenever omitted).
 - **Why:** Asking a user to dictate a 10-digit number on voice (with no Contacts API in v1) is terrible UX and breaks natural Hindi/Marathi voice notes like *"Raju ko message draft bana do"*. WhatsApp's official `wa.me/?text=...` link natively opens the contact picker with the message pre-filled.
-- **Decision:** Every accepted `whatsapp_draft` allows `recipient_phone: null` → `https://wa.me/?text=<encoded>`.
 - **Status:** Confirmed by user (25 Dec 2026).
 
 ## D08 — Explicit Honesty Contract for `wa.me` Links AND `.ics` Files
@@ -101,4 +100,16 @@ Format: **Decision** · **Alternative(s)** · **Why** · **Status**
 - **Decision:** Every proposal includes `time_phrase` (exact transcript substring); Validator verifies it is a real substring and scans for AM/PM cues **only inside `time_phrase`**. Replace single `refusal_reason` with `refusals[]`, allowed alongside valid `proposals[]` (`intent: "partial"`).
 - **Alternative:** Scan the entire transcript for AM/PM words; fail whole turn if any part is unsupported.
 - **Why:** In multi-task notes like *"kal subah 9 baje call aur kal 5 baje dentist"*, whole-transcript scanning leaks *"subah"* onto the ambiguous dentist task. And in mixed valid+unsupported requests, valid tasks shouldn't be thrown away just because one request must be refused.
+- **Status:** Confirmed by user (25 Dec 2026).
+
+## D17 — `email_draft` Compose Link & Google Calendar Link Beside `.ics`
+- **Decision:** Add `email_draft` to the 28 Dec scope as a pre-filled compose link (`mailto:` / Gmail compose URL, `to_email` optional, never connects to SMTP, never reported as *"sent"*). Also show a pre-filled Google Calendar compose link (`calendar.google.com/calendar/render?action=TEMPLATE&...`) beside every verified `.ics` download for `reminder` and `calendar_event`.
+- **Alternative:** Gmail OAuth / SMTP integration for real email sending; `.ics`-only calendar output.
+- **Why:** Pre-filled compose links give users one-tap convenience without OAuth setup, credential risk, or accidental sends, matching the same honesty contract as `wa.me/?text=`.
+- **Status:** Confirmed by user (25 Dec 2026).
+
+## D18 — Floating Companion via Document Picture-in-Picture (Gated 29 Dec)
+- **Decision:** Add a 29 Dec ticket for an optional floating companion window using the Document Picture-in-Picture API (minimal orb, tap to talk, status label, approve button), falling back seamlessly to the normal page when unsupported. Start with a spike testing whether mic recording (`getUserMedia` / `MediaRecorder`) works reliably when initiated from the PiP window. **Do not start until all core actions and evals pass.**
+- **Alternative:** Electron/Tauri desktop overlay or always-on popup window.
+- **Why:** Zero extra packaging or desktop install for a web hackathon demo, while gating it behind core completion protects the 30 Dec submission deadline.
 - **Status:** Confirmed by user (25 Dec 2026).

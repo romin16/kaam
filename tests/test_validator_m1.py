@@ -1,0 +1,250 @@
+"""TDD tests for M1 Validator (all 5 actions, time_phrase scoping, corrections, refusals)."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from kaam.models import PlannerOutput, Proposal
+from kaam.time_ist import IST
+from kaam.validator import normalize_phone, validate_planner_output
+
+NOW = datetime(2026, 12, 25, 10, 30, tzinfo=IST)
+
+
+def _plan(proposals: list[Proposal], intent: str = "actionable", refusals: list[dict] | None = None) -> PlannerOutput:
+    return PlannerOutput(
+        intent=intent,
+        detected_language="mixed",
+        proposals=proposals,
+        refusals=refusals or [],
+        user_message="",
+    )
+
+
+def test_normalize_phone_indian_and_international_rules() -> None:
+    assert normalize_phone("9820012345") == "919820012345"
+    assert normalize_phone("098200 12345") == "919820012345"
+    assert normalize_phone("+91 98200-12345") == "919820012345"
+    assert normalize_phone("+1 415 555 0100") == "14155550100"
+    assert normalize_phone("12345") is None
+    assert normalize_phone("5550112345") is None  # 10-digit not starting 6-9, no '+'
+
+
+def test_reminder_hallucinated_time_phrase_forces_needs_input() -> None:
+    plan = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Call doctor",
+            time_phrase="kal subah 9 baje",  # NOT in transcript!
+            date_ist="2026-12-26",
+            time_ist="09:00",
+            time_confidence="exact",
+        )
+    ])
+    items, _ = validate_planner_output(plan, transcript="Kal 9 baje doctor ko call", now_ist_dt=NOW)
+    assert items[0].status == "needs_input"
+    assert "time_ist" in items[0].missing_fields
+
+
+def test_reminder_devanagari_bare_hour_forces_needs_input() -> None:
+    plan = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Doctor",
+            time_phrase="उद्या ५ वाजता",
+            date_ist="2026-12-26",
+            time_ist="17:00",
+            time_confidence="exact",
+        )
+    ])
+    items, _ = validate_planner_output(plan, transcript="उद्या ५ वाजता डॉक्टरकडे जायचं आहे.", now_ist_dt=NOW)
+    assert items[0].status == "needs_input"
+    assert "time_ist" in items[0].missing_fields
+
+
+def test_calendar_event_defaults_plus_60m_and_flags_it() -> None:
+    plan = _plan([
+        Proposal(
+            operation="create",
+            action_type="calendar_event",
+            title="Dentist",
+            time_phrase="next Monday at 4:30 PM",
+            date_ist="2026-12-28",
+            time_ist="16:30",
+            end_time_ist=None,
+            time_confidence="exact",
+            location="Kothrud clinic",
+        )
+    ])
+    items, _ = validate_planner_output(
+        plan,
+        transcript="Put dentist on calendar next Monday at 4:30 PM at Kothrud clinic.",
+        now_ist_dt=NOW,
+    )
+    assert items[0].status == "awaiting_approval"
+    assert items[0].payload["start_at_ist"] == "2026-12-28T16:30:00+05:30"
+    assert items[0].payload["end_at_ist"] == "2026-12-28T17:30:00+05:30"
+    assert items[0].payload["defaulted_duration"] is True
+    assert items[0].payload["location"] == "Kothrud clinic"
+
+
+def test_calendar_event_bad_end_time_needs_input() -> None:
+    plan = _plan([
+        Proposal(
+            operation="create",
+            action_type="calendar_event",
+            title="Design review",
+            time_phrase="Tomorrow from 4 PM to 3 PM",
+            date_ist="2026-12-26",
+            time_ist="16:00",
+            end_time_ist="15:00",
+            time_confidence="exact",
+        )
+    ])
+    items, _ = validate_planner_output(
+        plan,
+        transcript="Tomorrow from 4 PM to 3 PM design review.",
+        now_ist_dt=NOW,
+    )
+    assert items[0].status == "needs_input"
+    assert "end_time_ist" in items[0].missing_fields
+
+
+def test_whatsapp_draft_optional_phone_and_missing_message() -> None:
+    plan = _plan([
+        Proposal(
+            operation="create",
+            action_type="whatsapp_draft",
+            title="WhatsApp Raju",
+            recipient_name="Raju",
+            recipient_phone=None,
+            message="I am 15 minutes late.",
+            time_confidence="not_needed",
+        ),
+        Proposal(
+            operation="create",
+            action_type="whatsapp_draft",
+            title="WhatsApp Vikram",
+            recipient_name="Vikram",
+            message=None,
+            time_confidence="not_needed",
+        ),
+    ])
+    items, _ = validate_planner_output(plan, transcript="...", now_ist_dt=NOW)
+    assert items[0].status == "awaiting_approval"
+    assert items[0].payload["recipient_phone"] is None
+    assert items[1].status == "needs_input"
+    assert "message" in items[1].missing_fields
+
+
+def test_email_draft_validation() -> None:
+    plan = _plan([
+        Proposal(
+            operation="create",
+            action_type="email_draft",
+            title="Leave email",
+            to_email="boss@example.com",
+            subject="Leave tomorrow",
+            body="On leave tomorrow.",
+            time_confidence="not_needed",
+        ),
+        Proposal(
+            operation="create",
+            action_type="email_draft",
+            title="Bad email",
+            to_email="not-an-email",
+            subject="Hi",
+            body="Body",
+            time_confidence="not_needed",
+        ),
+        Proposal(
+            operation="create",
+            action_type="email_draft",
+            title="Empty email",
+            recipient_name="Priya",
+            time_confidence="not_needed",
+        ),
+    ])
+    items, _ = validate_planner_output(plan, transcript="...", now_ist_dt=NOW)
+    assert items[0].status == "awaiting_approval"
+    assert items[0].payload["to_email"] == "boss@example.com"
+    assert items[1].status == "needs_input"
+    assert "to_email" in items[1].missing_fields
+    assert items[2].status == "needs_input"
+    assert set(items[2].missing_fields) == {"subject", "body"}
+
+
+def test_correction_update_inherits_meridiem_only_from_unambiguous_open_task() -> None:
+    open_tasks = [
+        {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "action_type": "reminder",
+            "status": "awaiting_approval",
+            "title": "Doctor visit",
+            "due_at_ist": "2026-12-26T16:00:00+05:30",
+            "payload": {"title": "Doctor visit", "due_at_ist": "2026-12-26T16:00:00+05:30", "alarm_minutes_before": 0, "notes": ""},
+        },
+        {
+            "id": "22222222-2222-4222-8222-222222222222",
+            "action_type": "reminder",
+            "status": "needs_input",
+            "title": "Dentist",
+            "due_at_ist": None,
+            "payload": {"title": "Dentist", "due_at_ist": None, "alarm_minutes_before": 0, "notes": ""},
+        },
+    ]
+    plan_ok = _plan(
+        [
+            Proposal(
+                operation="update",
+                target_task_id="11111111-1111-4111-8111-111111111111",
+                action_type="reminder",
+                title="Doctor visit",
+                time_phrase="5 baje",
+                date_ist="2026-12-26",
+                time_ist="17:00",
+                time_confidence="exact",
+            )
+        ],
+        intent="correction",
+    )
+    items_ok, _ = validate_planner_output(plan_ok, transcript="Nahi, 5 baje.", now_ist_dt=NOW, open_tasks=open_tasks)
+    assert items_ok[0].operation == "update"
+    assert items_ok[0].status == "awaiting_approval"
+    assert items_ok[0].due_at_ist == "2026-12-26T17:00:00+05:30"
+
+    # Target with NO stored time must NOT inherit AM/PM.
+    plan_ambig = _plan(
+        [
+            Proposal(
+                operation="update",
+                target_task_id="22222222-2222-4222-8222-222222222222",
+                action_type="reminder",
+                title="Dentist",
+                time_phrase="5 baje",
+                date_ist="2026-12-26",
+                time_ist="17:00",
+                time_confidence="exact",
+            )
+        ],
+        intent="correction",
+    )
+    items_ambig, _ = validate_planner_output(plan_ambig, transcript="5 baje.", now_ist_dt=NOW, open_tasks=open_tasks)
+    assert items_ambig[0].status == "needs_input"
+
+    # Unknown target_task_id must be rejected into refusals.
+    plan_bad = _plan(
+        [
+            Proposal(
+                operation="cancel",
+                target_task_id="99999999-9999-4999-8999-999999999999",
+                action_type="reminder",
+                title="Ghost",
+            )
+        ],
+        intent="correction",
+    )
+    items_bad, refusals = validate_planner_output(plan_bad, transcript="Cancel ghost", now_ist_dt=NOW, open_tasks=open_tasks)
+    assert items_bad == []
+    assert len(refusals) == 1

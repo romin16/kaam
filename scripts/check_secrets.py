@@ -30,7 +30,7 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _EMAIL = re.compile(r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])", re.IGNORECASE)
 _PHONE = re.compile(r"(?<!\w)(?:\+|00)?\d[\d\s().-]{8,}\d(?!\w)")
 _PLACEHOLDER_VALUES = {"your_api_key_here", "your_sarvam_api_key_here", "replace_me", "changeme", "placeholder", "test_key", "test-key", "secret-demo"}
-_ALLOWED_EXAMPLE_PHONES = {"9820012345", "919820012345"}
+_ALLOWED_EXAMPLE_PHONES = {"9820012345", "09820012345", "919820012345"}
 
 
 def _is_placeholder(value: str) -> bool:
