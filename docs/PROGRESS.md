@@ -66,3 +66,25 @@
 ### What You Must Check By Hand
 - Import one downloaded `.ics` file into Google Calendar / Windows Calendar and confirm exact IST time and `VALARM`.
 - Tap a generated `wa.me` link and `email_draft` compose link on your phone/laptop to verify pre-filled text.
+
+---
+
+## M3 — Dockerfile, README, Deploy Readiness (DONE — 26 Dec 2026)
+
+### Done
+- Added `Dockerfile` (Python 3.12-slim, `ffmpeg`, non-root `kaam` user, `/app/data`, `--proxy-headers`, `${PORT:-8000}`) and `.dockerignore` (excludes `.env`, `reference/`, `data/`, `.git/`, `.venv/`, tests/evals/docs).
+- Updated `README.md` with architecture diagram, all 5 actions + honesty contracts, verified live Sarvam latencies, M1 eval summary, Windows CMD setup, Docker/Render/Railway deploy steps, and "Reused from ARYA".
+- Added `tests/test_m3_deploy.py` covering passcode enforcement on protected routes, `X-Forwarded-Proto: https` `Secure` cookie flag (actually caught cookie transport behavior in test!), full cross-session isolation matrix across tasks/turns/artifact/PATCH/cancel/retry/TTS, and `Dockerfile`/`.dockerignore` contract checks.
+
+### Test Output
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -v` → `23 passed, 1 warning in 1.36s`
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
+- **Blocked (logged honestly):** `docker info` returned Docker Desktop engine not running, so `docker build` was NOT executed locally.
+
+### What You Must Check By Hand
+- Start Docker Desktop and run `docker build -t kaam .` (plus smoke-run with `-e SARVAM_API_KEY=... -e KAAM_DEMO_PASSCODE=...`).
+- Deploy to Render/Railway/Fly with persistent volume at `/app/data` and env vars listed in `README.md`.
+
+### Next Step
+- **M4:** Follow-through (`user_state` pending/completed + `completed_at`, separate from execution `status`; "I did it" and Undo; Pending/Overdue/Done views hiding done after 24h without deleting; open-app nudges at 1h before, due, every 2h overdue, max 3, none 10 PM–8 AM IST; no SMS or calls).
