@@ -87,7 +87,35 @@
 - Deploy to Render/Railway/Fly with persistent volume at `/app/data` and env vars listed in `README.md`.
 
 ### Next Step
-- **M6:** Floating companion via Document Picture-in-Picture (orb, tap-to-talk, status, approve; fallback to normal page if unsupported; document mic spike honestly as requiring real Chrome/Edge mic hardware check).
+- See **M6** below (all milestones implemented; ready for manual QA, Docker build, deploy, and demo video).
+
+---
+
+## M6 — Floating PiP Companion (DONE WITH PENDING MIC SPIKE — 26 Dec 2026)
+
+### Done
+- Added `static/pip.js` and wired it into `static/index.html`:
+  - Feature-detected (`"documentPictureInPicture" in window`); `#pip-btn` stays hidden on unsupported browsers (Firefox/Safari/mobile) so normal page works unchanged.
+  - Opens a 280×270 floating Lotus window with SVG lotus button, live status line (`kaam:state`), latest `awaiting_approval` task title, and inline **Approve** button (`kaam:tasks`).
+  - Calls `window.KaamUI.toggleRecord()` / `approveTask()` in the **opener window** context to avoid PiP document mic-permission quirks.
+  - Cleans up cleanly on `pagehide`. Zero `innerHTML`.
+- Added `tests/test_m6_pip.py` (offline contract + XSS hygiene check).
+- Added `docs/LATER.md` capturing post-hackathon deferred ideas (zero scope creep).
+
+### Test Output
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -v` → `30 passed, 1 warning in 1.63s`
+- Live HTTP probe (`uvicorn` on `127.0.0.1:8021`): `/health`, `/`, `/static/styles.css`, `/static/app.js`, `/static/pip.js`, `/static/manifest.json`, `/static/sw.js`, `/favicon.ico` → all `200 OK`.
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
+- **NOT RUN / PENDING (honest spike status):** Physical microphone recording started from inside a live Chrome/Edge Document Picture-in-Picture window cannot be automated in this environment (no real mic hardware / interactive PiP session). Per your rule, if mic fails when you click **Float** → lotus button on 28 Dec, skip PiP by removing `<script src="/static/pip.js"></script>` from `static/index.html`.
+
+### What You Must Check By Hand (28–29 Dec)
+1. **PiP mic spike:** In Chrome/Edge at `http://127.0.0.1:8000`, click **Float** → tap the lotus inside the floating window while another app/tab is focused. Confirm recording starts, stops, and returns a task. If blocked, remove `pip.js` script tag.
+2. **Marathi voice by ear:** Record a Marathi voice note and verify `bulbul:v3` (`mr-IN`, `shubh`) sounds clear.
+3. **Real artifact imports:** Download one `.ics` file (import into Google/Windows Calendar, verify exact IST time + `VALARM`), tap one `Google Calendar` link, one `wa.me` link, and one `mailto:` / `Gmail` link.
+4. **Follow-through & UI:** Test Pending/Overdue/Done tabs, "I did it" / Undo, Edit/Clarify IST form, mobile viewport, and PWA Install prompt.
+5. **Docker + Deploy:** Start Docker Desktop, run `docker build -t kaam .`, deploy with `SARVAM_API_KEY`, `KAAM_DEMO_PASSCODE`, `KAAM_DAILY_CAP`, `KAAM_ALLOWED_ORIGINS`, persistent `/app/data`.
+6. **Optional pre-submission eval check:** Run `uv run python -m evals.run --live` once across all 35 cases before recording the demo video on 30 Dec.
 
 ---
 
