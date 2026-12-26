@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Kaam lotus mark">
+  <rect width="128" height="128" rx="28" fill="#1F2150"/>
+  <circle cx="64" cy="64" r="52" fill="#FBF6EC"/>
+  <path d="M22 84c14 14 70 14 84 0-14 4-30 2-42-8-12 10-28 12-42 8z" fill="#2F6B4F"/>
+  <g fill="#B8336A" stroke="#1F2150" stroke-width="2" stroke-linejoin="round">
+    <path d="M64 22c-11 16-13 34 0 50 13-16 11-34 0-50z"/>
+    <path d="M64 72c-18-8-29-22-34-40 16 6 30 20 34 40z"/>
+    <path d="M64 72c18-8 29-22 34-40-16 6-30 20-34 40z"/>
+    <path d="M64 74c-20-2-36-10-46-24 18 0 34 8 46 24z"/>
+    <path d="M64 74c20-2 36-10 46-24-18 0-34 8-46 24z"/>
+  </g>
+  <circle cx="64" cy="66" r="10" fill="#E8A13A" stroke="#1F2150" stroke-width="2"/>
+</svg>

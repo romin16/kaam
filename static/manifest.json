@@ -1,0 +1,29 @@
+{
+  "name": "Kaam — Voice to Action",
+  "short_name": "Kaam",
+  "description": "Speak in Hindi, Marathi, English, or a mix. Approve before anything runs.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FBF6EC",
+  "theme_color": "#1F2150",
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icons/lotus.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

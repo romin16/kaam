@@ -2,18 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1F2150" />
   <title>Kaam — Voice to Action</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icons/lotus.svg" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
+  <link rel="manifest" href="/static/manifest.json" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
-      <div>
-        <h1>Kaam</h1>
-        <p class="subtitle">Speak in Hindi, Marathi, English, or a mix. Approve before anything runs.</p>
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>Kaam</h1>
+          <p class="subtitle">Speak in Hindi, Marathi, English, or a mix. Approve first.</p>
+        </div>
       </div>
-      <span id="status-pill" class="pill pill-muted">Checking…</span>
+      <div class="top-actions">
+        <button id="pip-btn" type="button" class="btn btn-ghost hidden" aria-label="Open floating companion">Float</button>
+        <span id="status-pill" class="pill pill-muted">Checking…</span>
+      </div>
     </header>
 
     <section id="login-box" class="card hidden">
@@ -26,20 +36,36 @@
     </section>
 
     <section id="workspace" class="hidden">
+      <div id="nudge-banner" class="nudge-banner hidden" role="status" aria-live="polite"></div>
+
       <section class="card recorder-card">
-        <div class="recorder-row">
-          <button id="mic-btn" type="button" class="mic-btn">Record (max 28s)</button>
-          <button id="stop-tts-btn" type="button" class="btn btn-ghost hidden">Stop Voice</button>
-          <span id="timer-label" class="timer">00 / 28s</span>
+        <div class="lotus-stage">
+          <button id="mic-btn" type="button" class="lotus-btn" aria-label="Tap to record voice note (max 28 seconds)">
+            <svg class="lotus-svg" viewBox="0 0 120 120" aria-hidden="true">
+              <path class="lotus-leaf" d="M22 86c16 14 60 14 76 0-14 4-28 2-38-8-10 10-24 12-38 8z" />
+              <g class="lotus-petals">
+                <path d="M60 76c-22-4-38-14-48-30 18 0 36 10 48 30z" />
+                <path d="M60 76c22-4 38-14 48-30-18 0-36 10-48 30z" />
+                <path d="M60 72c-19-10-30-26-34-46 17 8 30 24 34 46z" />
+                <path d="M60 72c19-10 30-26 34-46-17 8-30 24-34 46z" />
+                <path d="M60 16c-12 18-14 38 0 56 14-18 12-38 0-56z" />
+              </g>
+              <circle class="lotus-core" cx="60" cy="64" r="10.5" />
+            </svg>
+          </button>
+          <p id="mic-status" class="mic-status">Tap the lotus to speak (max 28s)</p>
+          <div class="timer-row">
+            <span id="timer-label" class="timer">00 / 28s</span>
+            <button id="stop-tts-btn" type="button" class="btn btn-ghost hidden">Stop Voice</button>
+          </div>
+          <div class="progress-track">
+            <div id="timer-bar" class="progress-bar"></div>
+          </div>
         </div>
-        <div class="progress-track">
-          <div id="timer-bar" class="progress-bar"></div>
-        </div>
-        <p id="mic-status" class="muted">Tap Record, speak your note, tap Stop.</p>
 
         <form id="text-form" class="row text-fallback">
-          <input id="text-input" type="text" maxlength="2000" placeholder="Or type a note (e.g. Note down buy milk and eggs)" />
-          <button id="text-send-btn" type="submit" class="btn">Send</button>
+          <input id="text-input" type="text" maxlength="2000" placeholder="Or type: kal subah 8 baje gym reminder, email draft, note…" />
+          <button id="text-send-btn" type="submit" class="btn btn-indigo">Send</button>
         </form>
       </section>
 
@@ -54,7 +80,11 @@
       </section>
 
       <section class="section">
-        <h2>Tasks</h2>
+        <div class="tabs-row" role="tablist" aria-label="Task views">
+          <button type="button" class="tab-btn active" data-view="pending" role="tab" aria-selected="true">Pending</button>
+          <button type="button" class="tab-btn" data-view="overdue" role="tab" aria-selected="false">Overdue</button>
+          <button type="button" class="tab-btn" data-view="done" role="tab" aria-selected="false">Done (24h)</button>
+        </div>
         <div id="tasks-list" class="stack"></div>
       </section>
 

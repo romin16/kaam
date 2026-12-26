@@ -87,7 +87,32 @@
 - Deploy to Render/Railway/Fly with persistent volume at `/app/data` and env vars listed in `README.md`.
 
 ### Next Step
-- **M5:** Lotus UI (ivory `#FBF6EC`, indigo `#1F2150`, pink `#B8336A`, marigold `#E8A13A`, green `#2F6B4F`), original SVG lotus talk button, Pending/Overdue/Done tabs + "I did it" / Undo + all 5 action links + inline Edit/Clarify + open-app nudges + mobile-first + installable PWA (`manifest.json`, `sw.js`, PNG icons).
+- **M6:** Floating companion via Document Picture-in-Picture (orb, tap-to-talk, status, approve; fallback to normal page if unsupported; document mic spike honestly as requiring real Chrome/Edge mic hardware check).
+
+---
+
+## M5 — Lotus UI & Installable PWA (DONE — 26 Dec 2026)
+
+### Done
+- Rebuilt `static/index.html`, `static/styles.css`, and `static/app.js` with exact Lotus palette:
+  - Ivory `#FBF6EC`, Indigo `#1F2150`, Pink `#B8336A`, Marigold `#E8A13A`, Green `#2F6B4F`.
+  - Original inline SVG lotus talk button with idle / listening (pulse) / thinking (marigold ring) / speaking (green glow) states.
+  - Mobile-first layout (`max-width: 680px`, ≥42–44px tap targets, safe-area inset padding).
+  - Pending / Overdue / Done (24h) tabs, "I did it" / Undo buttons, inline Edit / Clarify IST form, Retry / Cancel, gentle open-app nudge banner (60s polling, paused when tab hidden, zero SMS/calls).
+  - Verified artifact links + honesty captions for all 5 actions (`.ics` + Google Calendar link, `wa.me`, `mailto:` + Gmail compose, notes).
+  - Strict XSS hygiene: zero `innerHTML` anywhere in `static/app.js`.
+- Added installable PWA assets: `static/manifest.json`, `static/sw.js` (app-shell only; never caches `/api/*` or `/health`), `static/icons/lotus.svg`, `static/icons/icon-192.png`, `static/icons/icon-512.png`, and `GET /favicon.ico` route in `kaam/app.py`.
+- Exposed `window.KaamUI` hook + `kaam:state` / `kaam:tasks` custom events for M6 PiP companion.
+- Added `tests/test_m5_ui_pwa.py`.
+
+### Test Output
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -v` → `29 passed, 1 warning in 1.65s`
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
+
+### What You Must Check By Hand
+- Open `http://127.0.0.1:8000` on desktop + mobile viewport (DevTools responsive mode) and verify Lotus styling, SVG lotus button animation, Pending/Overdue/Done tabs, Edit/Clarify form, and PWA "Install Kaam" prompt in Chrome/Edge.
+- Listen to a Marathi `bulbul:v3` confirmation by ear.
 
 ---
 

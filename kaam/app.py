@@ -226,6 +226,10 @@ def create_app(
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    @app.get("/favicon.ico")
+    async def favicon() -> FileResponse:
+        return FileResponse(STATIC_DIR / "icons" / "lotus.svg", media_type="image/svg+xml")
+
     @app.get("/health")
     async def health(request: Request) -> dict[str, Any]:
         store: KaamStore = request.app.state.store
