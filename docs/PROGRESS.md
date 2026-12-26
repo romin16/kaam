@@ -87,4 +87,25 @@
 - Deploy to Render/Railway/Fly with persistent volume at `/app/data` and env vars listed in `README.md`.
 
 ### Next Step
-- **M4:** Follow-through (`user_state` pending/completed + `completed_at`, separate from execution `status`; "I did it" and Undo; Pending/Overdue/Done views hiding done after 24h without deleting; open-app nudges at 1h before, due, every 2h overdue, max 3, none 10 PM–8 AM IST; no SMS or calls).
+- **M5:** Lotus UI (ivory `#FBF6EC`, indigo `#1F2150`, pink `#B8336A`, marigold `#E8A13A`, green `#2F6B4F`), original SVG lotus talk button, Pending/Overdue/Done tabs + "I did it" / Undo + all 5 action links + inline Edit/Clarify + open-app nudges + mobile-first + installable PWA (`manifest.json`, `sw.js`, PNG icons).
+
+---
+
+## M4 — Follow-Through State & Nudges (DONE — 26 Dec 2026)
+
+### Done
+- `kaam/nudges.py` (pure):
+  - `is_quiet_hours_ist`: blocks all nudges **10 PM–8 AM IST** (`hour >= 22 or hour < 8`).
+  - `compute_due_nudges`: fires `before_1h` (1h before due), `due` (at due), and `overdue_2h` (every 2h overdue), **max 3 nudges total**, only for verified `status='done'` tasks with `user_state='pending'`. Zero SMS or calls.
+  - `filter_tasks_by_view`: `pending`, `overdue`, `done` (hides `completed` after **24h**, **never deletes**; `include_older=true` still returns older history).
+- `kaam/store.py`: added additive column migrations (`user_state`, `completed_at`, `nudge_count`, `last_nudge_at`, `last_nudge_stage`), `set_user_state`, and `ack_nudge`.
+- `kaam/app.py`: wired `GET /api/tasks?view=pending|overdue|done`, `POST /api/tasks/{id}/complete` ("I did it"), `POST /api/tasks/{id}/uncomplete` (Undo), `GET /api/nudges`, and `POST /api/nudges/{id}/ack`.
+- Added TDD suite `tests/test_m4_followthrough.py`.
+
+### Test Output
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -v` → `27 passed, 1 warning in 1.55s`
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
+
+### What You Must Check By Hand
+- In the browser (after M5), verify "I did it" moves a verified task to Done while leaving execution status intact, Undo moves it back, and open-app nudges stay silent between 10 PM–8 AM IST.

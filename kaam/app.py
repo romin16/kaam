@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from kaam.config import ROOT, Settings, load_settings
 from kaam.executor import build_task_links, execute_task, safe_artifact_path
 from kaam.models import Proposal, resolve_reply_language
+from kaam.nudges import compute_due_nudges, filter_tasks_by_view, is_quiet_hours_ist
 from kaam.replies import cancelled_reply, failed_reply, turn_reply, verified_done_reply
 from kaam.sarvam.planner import PlannerError, SarvamPlannerClient
 from kaam.sarvam.stt import STTError, SaarasClient
@@ -79,6 +80,10 @@ class PatchTaskRequest(BaseModel):
 
 class TTSRequest(BaseModel):
     reply_id: str = Field(min_length=1, max_length=80)
+
+
+class NudgeAckRequest(BaseModel):
+    stage: str = Field(pattern=r"^(before_1h|due|overdue_2h)$")
 
 
 def _reconcile_running_tasks(store: KaamStore, artifacts_dir) -> None:
@@ -556,10 +561,61 @@ def create_app(
     async def list_tasks(
         request: Request,
         status: str | None = None,
+        view: str | None = None,
+        include_older: bool = False,
         session_id: str = Depends(get_session),
     ) -> dict[str, Any]:
         store: KaamStore = request.app.state.store
-        return {"tasks": [_enrich_task(t) for t in store.list_tasks(session_id, status)], "now_ist": now_ist_iso()}
+        rows = store.list_tasks(session_id, status)
+        current = now_ist()
+        if view in {"pending", "overdue", "done"}:
+            rows = filter_tasks_by_view(rows, view, current, include_older=include_older)
+        return {"tasks": [_enrich_task(t) for t in rows], "now_ist": current.isoformat()}
+
+    @app.post("/api/tasks/{task_id}/complete")
+    async def complete_task_user(
+        task_id: str,
+        request: Request,
+        session_id: str = Depends(get_session),
+    ) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        task = store.set_user_state(session_id=session_id, task_id=task_id, completed=True)
+        return {"task": _enrich_task(task)}
+
+    @app.post("/api/tasks/{task_id}/uncomplete")
+    async def uncomplete_task_user(
+        task_id: str,
+        request: Request,
+        session_id: str = Depends(get_session),
+    ) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        task = store.set_user_state(session_id=session_id, task_id=task_id, completed=False)
+        return {"task": _enrich_task(task)}
+
+    @app.get("/api/nudges")
+    async def list_nudges(
+        request: Request,
+        session_id: str = Depends(get_session),
+    ) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        current = now_ist()
+        rows = store.list_tasks(session_id)
+        return {
+            "quiet_hours": is_quiet_hours_ist(current),
+            "now_ist": current.isoformat(),
+            "nudges": compute_due_nudges(rows, current),
+        }
+
+    @app.post("/api/nudges/{task_id}/ack")
+    async def ack_nudge(
+        task_id: str,
+        body: NudgeAckRequest,
+        request: Request,
+        session_id: str = Depends(get_session),
+    ) -> dict[str, Any]:
+        store: KaamStore = request.app.state.store
+        task = store.ack_nudge(session_id=session_id, task_id=task_id, stage=body.stage)
+        return {"task": _enrich_task(task)}
 
     @app.get("/api/tasks/{task_id}")
     async def get_task(

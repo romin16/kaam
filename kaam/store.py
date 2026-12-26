@@ -94,6 +94,11 @@ CREATE TABLE IF NOT EXISTS tasks (
     verified_at          TEXT,
     error_code           TEXT,
     error_detail         TEXT,
+    user_state           TEXT NOT NULL DEFAULT 'pending' CHECK (user_state IN ('pending', 'completed')),
+    completed_at         TEXT,
+    nudge_count          INTEGER NOT NULL DEFAULT 0,
+    last_nudge_at        TEXT,
+    last_nudge_stage     TEXT,
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL,
     CHECK (status != 'done' OR (verified_at IS NOT NULL AND artifact_ref IS NOT NULL)),
@@ -190,6 +195,11 @@ def _decode_task(row: sqlite3.Row) -> dict[str, Any]:
         "verified_at": row["verified_at"],
         "error_code": row["error_code"],
         "error_detail": row["error_detail"],
+        "user_state": row["user_state"],
+        "completed_at": row["completed_at"],
+        "nudge_count": row["nudge_count"],
+        "last_nudge_at": row["last_nudge_at"],
+        "last_nudge_stage": row["last_nudge_stage"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -247,8 +257,23 @@ class KaamStore:
             try:
                 conn.executescript(SCHEMA_SQL)
                 self._migrate_legacy_tasks_table(conn)
+                self._ensure_followthrough_columns(conn)
             finally:
                 conn.close()
+
+    @staticmethod
+    def _ensure_followthrough_columns(conn: sqlite3.Connection) -> None:
+        existing = {str(r["name"]) for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        additions = [
+            ("user_state", "TEXT NOT NULL DEFAULT 'pending' CHECK (user_state IN ('pending', 'completed'))"),
+            ("completed_at", "TEXT"),
+            ("nudge_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_nudge_at", "TEXT"),
+            ("last_nudge_stage", "TEXT"),
+        ]
+        for col, ddl in additions:
+            if col not in existing:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} {ddl};")
 
     @staticmethod
     def _migrate_legacy_tasks_table(conn: sqlite3.Connection) -> None:
@@ -966,6 +991,44 @@ class KaamStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def set_user_state(self, *, session_id: str, task_id: str, completed: bool) -> dict[str, Any]:
+        ts = now_ist_iso()
+        new_state = "completed" if completed else "pending"
+        completed_at = ts if completed else None
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ? AND session_id = ?",
+                (task_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Task not found")
+            if row["status"] == "cancelled":
+                raise InvalidTransitionError("Cannot mark a cancelled task complete.")
+            conn.execute(
+                "UPDATE tasks SET user_state = ?, completed_at = ?, updated_at = ? WHERE id = ? AND session_id = ?",
+                (new_state, completed_at, ts, task_id, session_id),
+            )
+            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _decode_task(updated)
+
+    def ack_nudge(self, *, session_id: str, task_id: str, stage: str) -> dict[str, Any]:
+        ts = now_ist_iso()
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ? AND session_id = ?",
+                (task_id, session_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError("Task not found")
+            cur_count = int(row["nudge_count"] or 0)
+            if cur_count < 3:
+                conn.execute(
+                    "UPDATE tasks SET nudge_count = ?, last_nudge_at = ?, last_nudge_stage = ?, updated_at = ? WHERE id = ? AND session_id = ?",
+                    (cur_count + 1, ts, stage, ts, task_id, session_id),
+                )
+            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _decode_task(updated)
 
     def list_notes(self, session_id: str) -> list[dict[str, Any]]:
         conn = self._connect()
