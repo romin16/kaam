@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -10,9 +11,11 @@ from fastapi.testclient import TestClient
 from kaam.app import create_app
 from kaam.config import ROOT, Settings
 from kaam.sarvam.planner import SarvamPlannerClient
+from kaam.time_ist import now_ist
 
 
 def _reminder_planner() -> SarvamPlannerClient:
+    tomorrow = (now_ist() + timedelta(days=1)).strftime("%Y-%m-%d")
     body = {
         "intent": "actionable",
         "detected_language": "en-IN",
@@ -22,7 +25,7 @@ def _reminder_planner() -> SarvamPlannerClient:
                 "action_type": "reminder",
                 "title": "Pay rent",
                 "time_phrase": "tomorrow 10 AM",
-                "date_ist": "2026-12-27",
+                "date_ist": tomorrow,
                 "time_ist": "10:00",
                 "time_confidence": "exact",
             }
@@ -101,8 +104,54 @@ def test_dockerfile_and_dockerignore_contract() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "ffmpeg" in dockerfile
     assert "USER kaam" in dockerfile
+    assert "--host 0.0.0.0" in dockerfile
+    assert "${PORT:-8000}" in dockerfile
     assert "--proxy-headers" in dockerfile
 
     dockerignore = (ROOT / ".dockerignore").read_text(encoding="utf-8")
     for entry in (".env", "reference/", "data/", ".git/"):
         assert entry in dockerignore
+
+
+def test_https_allowed_origin_passcode_and_daily_cap(tmp_path: Path) -> None:
+    allowed = "https://kaam-demo.onrender.com"
+    cfg = Settings(
+        sarvam_api_key="test-key",
+        demo_passcode="judge-pass-2026",
+        daily_cap=1,
+        allowed_origins=(allowed,),
+        db_path=tmp_path / "kaam.db",
+        artifacts_dir=tmp_path / "artifacts",
+    )
+    app = create_app(settings=cfg, planner_client=_reminder_planner())
+
+    with TestClient(app, base_url="https://kaam-demo.onrender.com") as client:
+        # Allowed HTTPS origin gets CORS credentials header; disallowed origin does not.
+        ok_pre = client.options(
+            "/api/auth/login",
+            headers={"Origin": allowed, "Access-Control-Request-Method": "POST"},
+        )
+        assert ok_pre.headers.get("access-control-allow-origin") == allowed
+        assert ok_pre.headers.get("access-control-allow-credentials") == "true"
+
+        bad_pre = client.options(
+            "/api/auth/login",
+            headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"},
+        )
+        assert bad_pre.headers.get("access-control-allow-origin") is None
+
+        # Passcode login behind HTTPS proxy sets Secure + HttpOnly + SameSite=lax.
+        login = client.post(
+            "/api/auth/login",
+            json={"passcode": "judge-pass-2026"},
+            headers={"Origin": allowed, "X-Forwarded-Proto": "https"},
+        )
+        assert login.status_code == 200
+        cookie_hdr = login.headers["set-cookie"].lower()
+        assert "secure" in cookie_hdr
+        assert "httponly" in cookie_hdr
+        assert "samesite=lax" in cookie_hdr
+
+        # First billable request allowed; second hits daily cap (429).
+        assert client.post("/api/turns/text", json={"text": "Remind me tomorrow 10 AM pay rent"}, headers={"Origin": allowed}).status_code == 200
+        assert client.post("/api/turns/text", json={"text": "Remind me tomorrow 11 AM call"}, headers={"Origin": allowed}).status_code == 429

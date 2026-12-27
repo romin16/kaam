@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,6 +15,7 @@ from kaam.config import Settings
 from kaam.executor import execute_task, unfold_ics_lines
 from kaam.sarvam.planner import SarvamPlannerClient
 from kaam.store import KaamStore
+from kaam.time_ist import now_ist
 from kaam.verifier import verify_task
 
 
@@ -165,6 +167,7 @@ def test_legacy_db_migrates_to_support_email_draft(tmp_path: Path) -> None:
 
 
 def test_api_edit_reapprove_artifact_download_retry_and_honesty_wording(tmp_path: Path) -> None:
+    tomorrow = (now_ist() + timedelta(days=1)).strftime("%Y-%m-%d")
     plan_payload = {
         "intent": "actionable",
         "detected_language": "en-IN",
@@ -175,7 +178,7 @@ def test_api_edit_reapprove_artifact_download_retry_and_honesty_wording(tmp_path
                 "action_type": "reminder",
                 "title": "Submit demo",
                 "time_phrase": "tomorrow 11 AM",
-                "date_ist": "2026-12-27",
+                "date_ist": tomorrow,
                 "time_ist": "11:00",
                 "end_time_ist": None,
                 "time_confidence": "exact",

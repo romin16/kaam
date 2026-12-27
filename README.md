@@ -55,21 +55,47 @@ uv run uvicorn kaam.app:app --host 127.0.0.1 --port 8000
 
 Open `http://127.0.0.1:8000` in Chrome or Edge.
 
-## Docker / Hosted Deploy
+## Deploy on Render (Free Web Service, Docker)
 
-The `Dockerfile` includes `ffmpeg` and runs as a non-root user.
+The [Dockerfile](Dockerfile) installs `ffmpeg`, runs as non-root user `kaam`, binds to `0.0.0.0`, and uses Render's `$PORT` (`${PORT:-8000}`) with `--proxy-headers` for HTTPS cookies.
+
+> **Free hosting caveat:** Render's **Free** web service **sleeps after inactivity** (first request takes ~30–60 s to wake up) and uses an **ephemeral filesystem**. **Every sleep/restart/redeploy resets saved tasks, notes, `.ics` files, and the SQLite `usage_daily` request counter.** Use this for live demoing only; attach a paid persistent disk at `/app/data` if you ever need durability.
+
+### Render service settings
+- **Environment / Runtime:** `Docker`
+- **Branch:** `main`
+- **Instance Type:** `Free`
+- **Health Check Path:** `/health`
+- **Dockerfile Path:** `./Dockerfile`
+
+### Environment variables on Render (no secrets committed)
+
+| Name | Required | Example Value | Purpose |
+|---|---|---|---|
+| `SARVAM_API_KEY` | **Yes** | `your_sarvam_api_key_here` | Server-side Sarvam API key (never sent to browser) |
+| `KAAM_DEMO_PASSCODE` | **Yes** | `choose_a_shared_passcode` | Shared passcode judges enter on the unlock screen |
+| `KAAM_ALLOWED_ORIGINS` | **Yes** | `https://kaam-xxxx.onrender.com` | Exact HTTPS origin(s), comma-separated, no wildcards |
+| `KAAM_DAILY_CAP` | **Yes** | `200` | Daily IST billable request cap (`usage_daily` table) |
+| `KAAM_DB_PATH` | Optional | `/app/data/kaam.db` | Already set in `Dockerfile` |
+| `KAAM_ARTIFACTS_DIR` | Optional | `/app/data/artifacts` | Already set in `Dockerfile` |
+| `KAAM_STT_MODEL` | Optional | `saaras:v4` | Default STT model |
+| `KAAM_LLM_MODEL` | Optional | `sarvam-105b` | Default Planner model |
+| `KAAM_LLM_MAX_TOKENS` | Optional | `2048` | Explicit `max_tokens` per Planner call |
+| `KAAM_LLM_REASONING_EFFORT` | Optional | `none` | Must stay `none` for fast clean `json_object` output |
+| `KAAM_LLM_RESPONSE_FORMAT` | Optional | `json_object` | Planner output format |
+| `KAAM_TTS_MODEL` | Optional | `bulbul:v3` | Default TTS model |
+| `KAAM_TTS_SPEAKER` | Optional | `shubh` | Default `bulbul:v3` speaker |
+| `KAAM_TTS_CODEC` | Optional | `wav` | TTS audio codec (`wav` or `mp3`) |
+| `KAAM_MAX_AUDIO_SECONDS` | Optional | `30` | Server-side duration cap (matches Saaras REST limit) |
+| `KAAM_MAX_AUDIO_BYTES` | Optional | `10485760` | Server-side 10 MB upload cap |
+| `KAAM_FFMPEG_PATH` | Optional | `ffmpeg` | Installed in `Dockerfile` |
+
+### Local Docker check
 
 ```cmd
 docker build -t kaam .
-docker run -p 8000:8000 -e SARVAM_API_KEY=your_key -e KAAM_DEMO_PASSCODE=your_passcode -e KAAM_DAILY_CAP=200 -e KAAM_ALLOWED_ORIGINS=https://your-app.example.com kaam
+docker run -p 8000:8000 -e PORT=8000 -e SARVAM_API_KEY=your_sarvam_api_key_here -e KAAM_DEMO_PASSCODE=your_passcode -e KAAM_DAILY_CAP=200 -e KAAM_ALLOWED_ORIGINS=http://localhost:8000 kaam
 ```
-
-Required env vars for a public demo (Render / Railway / Fly.io):
-- `SARVAM_API_KEY` — server-side only (never exposed to the browser)
-- `KAAM_DEMO_PASSCODE` — shared passcode judges enter to unlock a session
-- `KAAM_DAILY_CAP` — IST daily billable request cap persisted in SQLite (`usage_daily`)
-- `KAAM_ALLOWED_ORIGINS` — comma-separated exact HTTPS origin(s), no wildcards
-- Mount a persistent volume at `/app/data` if you want SQLite + `.ics` artifacts to survive redeploys.
 
 ## Checks
 
