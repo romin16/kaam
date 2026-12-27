@@ -114,8 +114,31 @@
 2. **Marathi voice by ear:** Record a Marathi voice note and verify `bulbul:v3` (`mr-IN`, `shubh`) sounds clear.
 3. **Real artifact imports:** Download one `.ics` file (import into Google/Windows Calendar, verify exact IST time + `VALARM`), tap one `Google Calendar` link, one `wa.me` link, and one `mailto:` / `Gmail` link.
 4. **Follow-through & UI:** Test Pending/Overdue/Done tabs, "I did it" / Undo, Edit/Clarify IST form, mobile viewport, and PWA Install prompt.
-5. **Docker + Deploy:** Start Docker Desktop, run `docker build -t kaam .`, deploy with `SARVAM_API_KEY`, `KAAM_DEMO_PASSCODE`, `KAAM_DAILY_CAP`, `KAAM_ALLOWED_ORIGINS`, persistent `/app/data`.
-6. **Optional pre-submission eval check:** Run `uv run python -m evals.run --live` once across all 35 cases before recording the demo video on 30 Dec.
+5. **Docker + Deploy:** Start Docker Desktop, run `docker build -t kaam .`, deploy with `SARVAM_API_KEY`, `KAAM_DEMO_PASSCODE`, `KAAM_DAILY_CAP`, `KAAM_ALLOWED_ORIGINS`.
+
+---
+
+## Hour-vs-Cue Validator & Full 43-Case Live Eval (DONE — 27 Dec 2026)
+
+### Done
+- `kaam/validator.py`: added `hour_matches_time_cue(time_phrase, hour)` enforcing that every cue inside `time_phrase` agrees with the resolved 24h hour:
+  - Morning (`subah`/`subhe`/`subha`/`suba`/`savere`/`sawere`/`morning`/`sakali`/`सुबह`/`सकाळी`): `04–11`
+  - Afternoon (`dopahar`/`dopher`/`dupahar`/`afternoon`/`dupari`/`दोपहर`/`दुपारी`): `12–16`
+  - Evening (`shaam`/`sham`/`saam`/`evening`/`sandhyakali`/`शाम`/`संध्याकाळी`): `16–21`
+  - Night (`raat`/`rat`/`night`/`ratri`/`रात`/`रात्री`): `19–23` or `00–03` (handles `raat` after midnight)
+  - `am`/`a.m.` (`00–11`), `pm`/`p.m.` (`12–23`), `noon` (`12`), `midnight` (`0`)
+  - Bare `12 baje` still forces `needs_input`; `dopahar 12 baje` accepts `12:00` (rejects `00:00`); `raat 12 baje` accepts `00:00` (rejects `12:00`); `subah 12 baje` rejected to `needs_input`.
+- `tests/test_validator_m1.py`: added mismatch/valid/bare-12 matrix test.
+- `evals/run.py`: added polite `--delay 2.5` spacing and `429` retry/backoff (first unpaced run hit Sarvam `HTTP 429` after `eval-18`).
+
+### Test Output
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -q` → `34 passed, 1 warning in 1.86s`
+- **Full 43-case live eval (`--live --delay 2.5`, single un-throttled pass):**
+  - **`38/43 (88.4%) | p50=467ms | p95=1209ms`**
+  - 100% on `eval-36`–`eval-43` (8/8), `missing_details_*` (7/7 + `eval-31` + `eval-43`), `correction_*` (3/3), `chitchat_*` (2/2), `refused_*` (2/2), `email_draft` (3/3).
+  - 5 model misses: `eval-07` (missing WhatsApp message), `eval-13` (`31st December` → `2027-01-01`), `eval-21` (empty `recipient_name`), `eval-22` (2 tasks instead of 3), `eval-32` (failed closed safely after 2 invalid JSON outputs).
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
 
 ---
 

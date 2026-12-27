@@ -350,3 +350,83 @@ def test_explicit_subhe_passes_even_if_model_says_ambiguous_while_bare_8_asks() 
     )
     assert res_ask[0].status == "needs_input"
     assert res_ask[0].payload["date_ist"] == "2026-12-28"
+
+
+def test_hour_must_match_cue_including_12_baje_and_raat_after_midnight() -> None:
+    from kaam.validator import hour_matches_time_cue
+
+    # Mismatches must fail closed to needs_input.
+    mismatches = [
+        ("kal subah 8 baje", "20:00"),
+        ("udya sakali 7 vajta", "19:00"),
+        ("kal shaam 6 baje", "06:00"),
+        ("kal dopahar 12 baje", "00:00"),
+        ("aaj raat 12 baje", "12:00"),
+        ("kal subah 12 baje", "12:00"),
+        ("aaj raat 1 baje", "13:00"),
+        ("tomorrow at 9 AM", "21:00"),
+        ("tomorrow at 9 PM", "09:00"),
+        ("tomorrow noon", "00:00"),
+        ("tomorrow midnight", "12:00"),
+    ]
+    for phrase, bad_time in mismatches:
+        hr = int(bad_time.split(":")[0])
+        assert hour_matches_time_cue(phrase, hr)[0] is False, f"{phrase} should reject {bad_time}"
+        p = _plan([
+            Proposal(
+                operation="create",
+                action_type="reminder",
+                title="Check",
+                time_phrase=phrase,
+                date_ist="2026-12-28",
+                time_ist=bad_time,
+                time_confidence="exact",
+            )
+        ])
+        out, _ = validate_planner_output(p, transcript=f"Reminder {phrase}", now_ist_dt=NOW)
+        assert out[0].status == "needs_input", f"{phrase} + {bad_time}"
+        assert "time_ist" in out[0].missing_fields
+        assert out[0].payload["date_ist"] == "2026-12-28"
+
+    # Valid matches including 12 baje disambiguations and raat after midnight.
+    valid_cases = [
+        ("kal subah 8 baje", "08:00"),
+        ("kal dopahar 12 baje", "12:00"),
+        ("aaj raat 12 baje", "00:00"),
+        ("aaj raat 1 baje", "01:00"),
+        ("aaj raat 2:30 baje", "02:30"),
+        ("aaj raat 10 baje", "22:00"),
+        ("kal shaam 6 baje", "18:00"),
+        ("tomorrow midnight", "00:00"),
+        ("tomorrow noon", "12:00"),
+    ]
+    for phrase, good_time in valid_cases:
+        p = _plan([
+            Proposal(
+                operation="create",
+                action_type="reminder",
+                title="Check",
+                time_phrase=phrase,
+                date_ist="2026-12-28",
+                time_ist=good_time,
+                time_confidence="exact",
+            )
+        ])
+        out, _ = validate_planner_output(p, transcript=f"Reminder {phrase}", now_ist_dt=NOW)
+        assert out[0].status == "awaiting_approval", f"{phrase} + {good_time} should pass"
+
+    # Bare "kal 12 baje" without any cue must still ask.
+    p_bare_12 = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Check 12",
+            time_phrase="kal 12 baje",
+            date_ist="2026-12-28",
+            time_ist="12:00",
+            time_confidence="exact",
+        )
+    ])
+    bare_out, _ = validate_planner_output(p_bare_12, transcript="Reminder kal 12 baje", now_ist_dt=NOW)
+    assert bare_out[0].status == "needs_input"
+    assert "time_ist" in bare_out[0].missing_fields

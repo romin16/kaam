@@ -101,7 +101,7 @@ def check_case(
     return len(reasons) == 0, reasons
 
 
-async def run_live(cases: list[dict[str, Any]], *, verbose: bool = False) -> int:
+async def run_live(cases: list[dict[str, Any]], *, verbose: bool = False, delay_s: float = 2.5) -> int:
     cfg = load_settings()
     planner = SarvamPlannerClient(
         api_key=cfg.sarvam_api_key,
@@ -114,15 +114,31 @@ async def run_live(cases: list[dict[str, Any]], *, verbose: bool = False) -> int
     passed = 0
     failures: list[tuple[str, str, list[str]]] = []
     try:
-        for case in cases:
+        for idx, case in enumerate(cases):
+            if idx > 0 and delay_s > 0:
+                await asyncio.sleep(delay_s)
             t0 = time.perf_counter()
+            res = None
+            last_exc: PlannerError | None = None
+            for retry in range(3):
+                try:
+                    res = await planner.plan(
+                        transcript=case["transcript"],
+                        now_ist=case["now_ist"],
+                        open_tasks=case.get("open_tasks", []),
+                        notes_only_slice=False,
+                    )
+                    last_exc = None
+                    break
+                except PlannerError as exc:
+                    last_exc = exc
+                    if "returned an error" in str(exc) and retry < 2:
+                        await asyncio.sleep(8 * (retry + 1))
+                        continue
+                    break
             try:
-                res = await planner.plan(
-                    transcript=case["transcript"],
-                    now_ist=case["now_ist"],
-                    open_tasks=case.get("open_tasks", []),
-                    notes_only_slice=False,
-                )
+                if res is None:
+                    raise last_exc or PlannerError("Planner failed")
                 ms = round((time.perf_counter() - t0) * 1000)
                 latencies.append(ms)
                 now_dt = datetime.fromisoformat(case["now_ist"])
@@ -149,9 +165,9 @@ async def run_live(cases: list[dict[str, Any]], *, verbose: bool = False) -> int
                 passed += 1
             else:
                 failures.append((case["id"], case["category"], reasons))
-            print(f"{status}\t{case['id']}\t{case['category']}\t{ms}ms\t{'; '.join(reasons)}")
-            if verbose and not ok:
-                print(f"  RAW: {res.raw_json[:600]}")
+            print(f"{status}\t{case['id']}\t{case['category']}\t{ms}ms\t{'; '.join(reasons)}", flush=True)
+            if verbose and not ok and res is not None:
+                print(f"  RAW: {res.raw_json[:600]}", flush=True)
     finally:
         await planner.close()
 
@@ -172,6 +188,7 @@ def main() -> int:
     parser.add_argument("--live", action="store_true", help="Call sarvam-105b on selected cases")
     parser.add_argument("--ids", default="", help="Comma-separated case IDs (e.g. eval-01,eval-31)")
     parser.add_argument("--verbose", action="store_true", help="Print raw model JSON for failed cases")
+    parser.add_argument("--delay", type=float, default=2.5, help="Seconds to wait between live calls")
     args = parser.parse_args()
     cases = load_cases()
     if args.ids.strip():
@@ -180,7 +197,7 @@ def main() -> int:
     if not args.live:
         print(f"Offline schema check OK: {len(cases)} cases loaded from {CASES_PATH.name}")
         return 0
-    return asyncio.run(run_live(cases, verbose=args.verbose))
+    return asyncio.run(run_live(cases, verbose=args.verbose, delay_s=args.delay))
 
 
 if __name__ == "__main__":

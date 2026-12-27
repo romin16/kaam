@@ -72,6 +72,43 @@ def normalize_phone(raw: str | None) -> str | None:
     return None
 
 
+_CUE_HOUR_RULES: tuple[tuple[str, re.Pattern[str], frozenset[int]], ...] = (
+    (
+        "morning",
+        re.compile(r"\b(?:subah|subhe|subha|suba|savere|sawere|morning|sakali)\b|(?:सुबह|सकाळी)", re.I),
+        frozenset(range(4, 12)),
+    ),
+    (
+        "afternoon",
+        re.compile(r"\b(?:dopahar|dopher|dupahar|afternoon|dupari)\b|(?:दोपहर|दुपारी)", re.I),
+        frozenset(range(12, 17)),
+    ),
+    (
+        "evening",
+        re.compile(r"\b(?:shaam|sham|saam|evening|sandhyakali)\b|(?:शाम|संध्याकाळी)", re.I),
+        frozenset(range(16, 22)),
+    ),
+    (
+        "night",
+        re.compile(r"\b(?:raat|rat|night|ratri)\b|(?:रात|रात्री)", re.I),
+        frozenset({19, 20, 21, 22, 23, 0, 1, 2, 3}),
+    ),
+    ("am", re.compile(r"\b(?:am|a\.m\.)", re.I), frozenset(range(0, 12))),
+    ("pm", re.compile(r"\b(?:pm|p\.m\.)", re.I), frozenset(range(12, 24))),
+    ("noon", re.compile(r"\bnoon\b", re.I), frozenset({12})),
+    ("midnight", re.compile(r"\bmidnight\b", re.I), frozenset({0})),
+)
+
+
+def hour_matches_time_cue(time_phrase: str, hour: int) -> tuple[bool, str | None]:
+    """Check that a 24h hour agrees with every cue word inside time_phrase."""
+    norm = normalize_text(time_phrase)
+    for label, pattern, valid_hours in _CUE_HOUR_RULES:
+        if pattern.search(norm) and hour not in valid_hours:
+            return False, label
+    return True, None
+
+
 def _parse_hhmm(value: str | None) -> tuple[int, int] | None:
     if not value:
         return None
@@ -122,6 +159,16 @@ def _resolve_target_datetime_ist(
         if existing_time_ist.hour >= 12:
             hour += 12
         hhmm = (hour, hhmm[1])
+
+    # Every cue word inside time_phrase must agree with the resolved 24h hour.
+    if proposal.time_phrase:
+        ok_cue, cue_label = hour_matches_time_cue(proposal.time_phrase, hhmm[0])
+        if not ok_cue:
+            return (
+                None,
+                ["time_ist"],
+                f"The time {hhmm[0]:02d}:{hhmm[1]:02d} doesn't match '{proposal.time_phrase}' ({cue_label}). Please confirm AM or PM.",
+            )
 
     try:
         date_obj = datetime.strptime(proposal.date_ist.strip(), "%Y-%m-%d").date()
