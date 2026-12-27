@@ -248,3 +248,105 @@ def test_correction_update_inherits_meridiem_only_from_unambiguous_open_task() -
     items_bad, refusals = validate_planner_output(plan_bad, transcript="Cancel ghost", now_ist_dt=NOW, open_tasks=open_tasks)
     assert items_bad == []
     assert len(refusals) == 1
+
+
+def test_romanized_time_cues_whole_word_and_needs_input_prefill() -> None:
+    from kaam.validator import has_time_cue_in_phrase
+
+    for cue_phrase in (
+        "kal subhe 8 baje",
+        "kal subha 8 baje",
+        "kal suba 8 baje",
+        "kal savere 8 baje",
+        "kal sawere 8 baje",
+        "aaj dopher 2 baje",
+        "aaj dupahar 2 baje",
+        "kal sham 6 baje",
+        "kal saam 6 baje",
+        "aaj raat 10 baje",
+        "aaj rat 10 baje",
+        "udya sakali 7 vajta",
+        "udya sandhyakali 6 vajta",
+    ):
+        assert has_time_cue_in_phrase(cue_phrase) is True, cue_phrase
+
+    # Whole-word only: substrings inside unrelated words must NOT match.
+    for non_cue in (
+        "kal 8 baje",
+        "kal subhedar 8 baje",
+        "kal bharat 8 baje",
+        "kal shameless 8 baje",
+        "kal rating 8 baje",
+    ):
+        assert has_time_cue_in_phrase(non_cue) is False, non_cue
+
+    # Known partial date_ist must be preserved on needs_input payloads for UI pre-fill.
+    plan_missing_time = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Electricity bill",
+            time_phrase="kal",
+            date_ist="2026-12-26",
+            time_ist=None,
+            time_confidence="missing",
+        )
+    ])
+    items, _ = validate_planner_output(plan_missing_time, transcript="kal electricity bill", now_ist_dt=NOW)
+    assert items[0].status == "needs_input"
+    assert items[0].payload["date_ist"] == "2026-12-26"
+
+    # Calendar bad end_time preserves known date_ist, time_ist, and end_time_ist.
+    plan_bad_end = _plan([
+        Proposal(
+            operation="create",
+            action_type="calendar_event",
+            title="Review",
+            time_phrase="tomorrow 4 PM to 3 PM",
+            date_ist="2026-12-26",
+            time_ist="16:00",
+            end_time_ist="15:00",
+            time_confidence="exact",
+        )
+    ])
+    cal_items, _ = validate_planner_output(plan_bad_end, transcript="tomorrow 4 PM to 3 PM", now_ist_dt=NOW)
+    assert cal_items[0].status == "needs_input"
+    assert cal_items[0].payload["date_ist"] == "2026-12-26"
+    assert cal_items[0].payload["time_ist"] == "16:00"
+    assert cal_items[0].payload["end_time_ist"] == "15:00"
+
+
+def test_explicit_subhe_passes_even_if_model_says_ambiguous_while_bare_8_asks() -> None:
+    plan_subhe = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Gym jana",
+            time_phrase="kal subhe 8 baje",
+            date_ist="2026-12-28",
+            time_ist="08:00",
+            time_confidence="ambiguous",
+        )
+    ])
+    res_ok, _ = validate_planner_output(
+        plan_subhe, transcript="kal subhe 8 baje gym jana he", now_ist_dt=NOW
+    )
+    assert res_ok[0].status == "awaiting_approval"
+    assert res_ok[0].due_at_ist == "2026-12-28T08:00:00+05:30"
+
+    plan_bare = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Gym",
+            time_phrase="kal 8 baje",
+            date_ist="2026-12-28",
+            time_ist="08:00",
+            time_confidence="exact",
+        )
+    ])
+    res_ask, _ = validate_planner_output(
+        plan_bare, transcript="kal 8 baje gym ka reminder lagao", now_ist_dt=NOW
+    )
+    assert res_ask[0].status == "needs_input"
+    assert res_ask[0].payload["date_ist"] == "2026-12-28"

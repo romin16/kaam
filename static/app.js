@@ -177,7 +177,7 @@
 
   function buildEditForm(task) {
     const p = task.payload || {};
-    const form = makeEl("form", "edit-form hidden");
+    const form = makeEl("form", task.status === "needs_input" ? "edit-form" : "edit-form hidden");
     const titleInput = makeEl("input");
     titleInput.type = "text";
     titleInput.value = task.title || "";
@@ -197,16 +197,18 @@
       const rawDt = p.due_at_ist || p.start_at_ist || "";
       dateInput = makeEl("input");
       dateInput.type = "date";
-      dateInput.value = rawDt.includes("T") ? rawDt.split("T")[0] : "";
+      dateInput.value = rawDt.includes("T") ? rawDt.split("T")[0] : (p.date_ist || "");
       timeInput = makeEl("input");
       timeInput.type = "time";
-      timeInput.value = rawDt.includes("T") ? rawDt.split("T")[1].slice(0, 5) : "";
+      timeInput.value = rawDt.includes("T") ? rawDt.split("T")[1].slice(0, 5) : (p.time_ist || "");
       grid.appendChild(dateInput);
       grid.appendChild(timeInput);
       if (task.action_type === "calendar_event") {
         endInput = makeEl("input");
         endInput.type = "time";
-        endInput.value = p.end_at_ist && !p.defaulted_duration ? p.end_at_ist.split("T")[1].slice(0, 5) : "";
+        endInput.value = p.end_at_ist && !p.defaulted_duration
+          ? p.end_at_ist.split("T")[1].slice(0, 5)
+          : (p.end_time_ist || "");
         grid.appendChild(endInput);
       }
       form.appendChild(grid);
@@ -284,6 +286,7 @@
       const metaParts = [`${task.action_type.replace("_", " ")}`, `v${task.version}`];
       const when = formatIstShort(task.due_at_ist || (task.payload && task.payload.start_at_ist));
       if (when) metaParts.push(when);
+      else if (task.payload && task.payload.date_ist) metaParts.push(`${task.payload.date_ist} (time needed)`);
       if (task.payload && task.payload.defaulted_duration) metaParts.push("+60 min default");
       if (task.user_state === "completed") metaParts.push("Marked done by you");
       card.appendChild(makeEl("p", "task-meta", metaParts.join(" · ")));

@@ -36,7 +36,8 @@ Refusals vs drafts (CRITICAL):
 Time rules (IST = Asia/Kolkata):
 - Resolve relative dates ("kal"/"udya" = +1 day, "parson"/"parva" = +2 days, "aaj" = today, "in 2 hours" = now_ist + 2h). Use the provided next_7_days table for weekday names ("next Monday", "Somwar", etc.).
 - For EVERY timed task (reminder, calendar_event), set time_phrase to the EXACT verbatim substring from the transcript referring to THAT task's date/time. NEVER borrow "subah"/"morning"/"evening" from another task in the same sentence.
-- If a 1-12 hour has NO AM/PM or part-of-day cue inside THAT task's time_phrase (e.g. "kal 5 baje", "उद्या ५ वाजता"), set time_confidence="ambiguous" and time_ist=null (EXCEPTION: during an update to an open_task that already has an unambiguous stored time, e.g. "Nahi, 5 baje" on a 16:00 reminder, inherit its AM/PM and use operation="update" with target_task_id).
+- If a 1-12 hour has a clear part-of-day cue inside THAT task's time_phrase (AM/PM, subah/subhe/subha/suba/savere/sawere/morning, dopahar/dopher/dupahar/afternoon, shaam/sham/saam/evening, raat/rat/night, sakali/dupari/sandhyakali/ratri), set time_confidence="exact" and fill 24h time_ist.
+- If a 1-12 hour has NO AM/PM or part-of-day cue inside THAT task's time_phrase (e.g. "kal 5 baje", "kal 8 baje", "उद्या ५ वाजता"), set time_confidence="ambiguous" and time_ist=null (EXCEPTION: during an update to an open_task that already has an unambiguous stored time, e.g. "Nahi, 5 baje" on a 16:00 reminder, inherit its AM/PM and use operation="update" with target_task_id).
 - If a time phrase has only a part of day without a clock hour (e.g. "kal shaam ko", "उद्या संध्याकाळी"), set time_confidence="missing" and time_ist=null.
 - If date is given without time, still fill date_ist and leave time_ist=null.
 - Never compute timezone offsets yourself: use YYYY-MM-DD for date_ist and 24-hour HH:MM for time_ist/end_time_ist.
@@ -138,8 +139,15 @@ class SarvamPlannerClient:
 
             parsed_now = _dt.fromisoformat(now_ist)
             day_label = f" ({parsed_now.strftime('%A')})"
+            today_s = parsed_now.strftime("%Y-%m-%d")
+            tomorrow_s = (parsed_now + _td(days=1)).strftime("%Y-%m-%d")
+            day_after_s = (parsed_now + _td(days=2)).strftime("%Y-%m-%d")
             days = [f"{(parsed_now + _td(days=i)).strftime('%a=%Y-%m-%d')}" for i in range(8)]
-            cal_hint = "\nnext_7_days=" + ", ".join(days)
+            cal_hint = (
+                f"\nrelative_dates=today={today_s} (aaj), tomorrow={tomorrow_s} (kal/udya/उद्या), "
+                f"day_after_tomorrow={day_after_s} (parson/parva/परवा)"
+                "\nnext_7_days=" + ", ".join(days)
+            )
         except ValueError:
             pass
         context = json.dumps(open_tasks or [], ensure_ascii=False)

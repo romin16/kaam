@@ -656,8 +656,15 @@ def create_app(
                 date_ist = raw_dt.split("T", 1)[0]
                 if not time_ist:
                     time_ist = raw_dt.split("T", 1)[1][:5]
-        if not end_time_ist and isinstance(p.get("end_at_ist"), str) and "T" in p["end_at_ist"] and not p.get("defaulted_duration"):
-            end_time_ist = p["end_at_ist"].split("T", 1)[1][:5]
+            elif p.get("date_ist"):
+                date_ist = p.get("date_ist")
+        if not time_ist and p.get("time_ist"):
+            time_ist = p.get("time_ist")
+        if not end_time_ist:
+            if isinstance(p.get("end_at_ist"), str) and "T" in p["end_at_ist"] and not p.get("defaulted_duration"):
+                end_time_ist = p["end_at_ist"].split("T", 1)[1][:5]
+            elif p.get("end_time_ist"):
+                end_time_ist = p.get("end_time_ist")
 
         action = existing["action_type"]
         prop = Proposal(

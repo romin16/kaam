@@ -15,9 +15,14 @@ _BARE_HOUR_RE = re.compile(
     re.I,
 )
 _TIME_CUE_RE = re.compile(
-    r"\b(am|pm|a\.m\.|p\.m\.|subah|morning|dopahar|afternoon|shaam|evening|raat|night|"
-    r"sakali|dupari|sandhyakali|ratri|noon|midnight)\b|"
-    r"(सुबह|दोपहर|शाम|रात|सकाळी|दुपारी|संध्याकाळी|रात्री)",
+    r"\b(?:am|pm|a\.m\.|p\.m\.|"
+    r"subah|subhe|subha|suba|savere|sawere|morning|"
+    r"dopahar|dopher|dupahar|afternoon|"
+    r"shaam|sham|saam|evening|"
+    r"raat|rat|night|"
+    r"sakali|dupari|sandhyakali|ratri|"
+    r"noon|midnight)\b|"
+    r"(?:सुबह|दोपहर|शाम|रात|सकाळी|दुपारी|संध्याकाळी|रात्री)",
     re.I,
 )
 _H24_RE = re.compile(r"\b(1[3-9]|2[0-3]):[0-5]\d\b")
@@ -91,7 +96,13 @@ def _resolve_target_datetime_ist(
 
     if not proposal.date_ist:
         missing.append("date_ist")
-    if proposal.time_confidence != "exact" or not proposal.time_ist:
+
+    explicit_cue_with_time = (
+        bool(proposal.time_phrase)
+        and has_time_cue_in_phrase(proposal.time_phrase)
+        and _parse_hhmm(proposal.time_ist) is not None
+    )
+    if not proposal.time_ist or (proposal.time_confidence != "exact" and not explicit_cue_with_time):
         missing.append("time_ist")
     if missing:
         prompt = proposal.ambiguity_reason or "Please specify an exact date and AM/PM time (IST)."
@@ -201,6 +212,11 @@ def validate_reminder(
         "alarm_minutes_before": alarm_min,
         "notes": (proposal.body or "").strip()[:1000],
     }
+    if missing:
+        if proposal.date_ist and re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal.date_ist.strip()):
+            payload["date_ist"] = proposal.date_ist.strip()
+        if proposal.time_ist and _parse_hhmm(proposal.time_ist) is not None and proposal.time_confidence == "exact":
+            payload["time_ist"] = proposal.time_ist.strip()
     return ValidatedProposal(
         operation=operation,  # type: ignore[arg-type]
         target_task_id=target_task_id,
@@ -265,6 +281,13 @@ def validate_calendar_event(
         "location": (proposal.location or "").strip()[:200],
         "notes": (proposal.body or "").strip()[:1000],
     }
+    if missing:
+        if proposal.date_ist and re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal.date_ist.strip()):
+            payload["date_ist"] = proposal.date_ist.strip()
+        if proposal.time_ist and _parse_hhmm(proposal.time_ist) is not None and proposal.time_confidence == "exact":
+            payload["time_ist"] = proposal.time_ist.strip()
+        if proposal.end_time_ist and _parse_hhmm(proposal.end_time_ist) is not None:
+            payload["end_time_ist"] = proposal.end_time_ist.strip()
     return ValidatedProposal(
         operation=operation,  # type: ignore[arg-type]
         target_task_id=target_task_id,
