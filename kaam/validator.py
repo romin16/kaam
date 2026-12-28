@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from kaam.models import PlannerOutput, Proposal, RefusalItem, ValidatedProposal
@@ -28,6 +28,55 @@ _TIME_CUE_RE = re.compile(
 _H24_RE = re.compile(r"\b(1[3-9]|2[0-3]):[0-5]\d\b")
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _OPEN_TASK_STATUSES = frozenset({"draft", "needs_input", "awaiting_approval"})
+
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_MONTH_PATTERN = "|".join(sorted(_MONTH_MAP.keys(), key=len, reverse=True))
+_EXPLICIT_DMY_RE = re.compile(
+    rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_PATTERN})\b(?:,?\s*(\d{{4}}))?",
+    re.I,
+)
+_EXPLICIT_MDY_RE = re.compile(
+    rf"\b({_MONTH_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s*(\d{{4}}))?",
+    re.I,
+)
+_REL_DURATION_RE = re.compile(
+    r"\bin\s+(an?|half\s+an?|\d{1,3})\s*(hours?|hrs?|hr|h|minutes?|mins?|min|m)\b"
+    r"(?:\s+(?:and\s+)?(\d{1,3})\s*(minutes?|mins?|min|m)\b)?"
+    r"|\b(\d{1,3})\s*(ghante?|ghanta|minutes?|mins?|min)\s*(?:mein|me|baad|madhe|nantar)\b",
+    re.I,
+)
+_EXACT_12H_RE = re.compile(
+    r"(?:^|[\s,.;:!?(\[-])(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*"
+    r"(?:baje\b|vajta\b|o'?clock\b|बजे|वाजता|(am|pm|a\.m\.|p\.m\.)\b)",
+    re.I,
+)
+_ANY_DATETIME_SIGNAL_RE = re.compile(
+    r"\b(?:today|tonight|tomorrow|day\s+after\s+tomorrow|next\s+\w+|this\s+\w+|"
+    r"mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
+    r"aaj|kal|parson|parso|agla|agle|udya|udyā|parva|"
+    r"baje|vajta|vajeparyant|o'?clock|am|pm|a\.m\.|p\.m\.|"
+    r"subah|subhe|subha|suba|savere|sawere|morning|"
+    r"dopahar|dopher|dopehar|dupahar|duphar|afternoon|"
+    r"shaam|sham|saam|sanjhe|sanjh|evening|sandhyakali|"
+    r"raat|rat|night|ratri|sakali|dupari|noon|midnight)\b|"
+    r"(?:आज|कल|परसों|उद्या|परवा|बजे|वाजता|वाजेपर्यंत|"
+    r"सुबह|दोपहर|शाम|रात|सकाळी|दुपारी|संध्याकाळी|रात्री)|"
+    r"\b\d{1,2}:\d{2}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b",
+    re.I,
+)
 
 
 def normalize_text(text: str) -> str:
@@ -109,6 +158,141 @@ def hour_matches_time_cue(time_phrase: str, hour: int) -> tuple[bool, str | None
     return True, None
 
 
+def has_any_date_or_time_signal(text: str) -> bool:
+    """Return True only when text contains a real date, time, cue, or relative-duration signal."""
+    norm = normalize_text(text)
+    if not norm:
+        return False
+    return bool(
+        _ANY_DATETIME_SIGNAL_RE.search(norm)
+        or _REL_DURATION_RE.search(norm)
+        or _EXPLICIT_DMY_RE.search(norm)
+        or _EXPLICIT_MDY_RE.search(norm)
+    )
+
+
+def parse_relative_duration_ist(phrase: str, now_ist_dt: datetime) -> datetime | None:
+    """Deterministically resolve 'in N hours/minutes' or 'N ghante mein/baad' from now_ist_dt."""
+    norm = normalize_text(phrase)
+    m = _REL_DURATION_RE.search(norm)
+    if not m:
+        return None
+    if m.group(1) is not None:
+        raw_qty = m.group(1).lower()
+        unit = m.group(2).lower()
+        if raw_qty.startswith("half"):
+            total_minutes = 30 if unit.startswith("h") else 1
+        else:
+            qty = 1 if raw_qty in {"a", "an"} else int(raw_qty)
+            if qty <= 0:
+                return None
+            total_minutes = qty * 60 if unit.startswith("h") else qty
+        if m.group(3) is not None:
+            extra_min = int(m.group(3))
+            if extra_min < 0:
+                return None
+            total_minutes += extra_min
+    else:
+        qty = int(m.group(5))
+        unit = m.group(6).lower()
+        if qty <= 0:
+            return None
+        total_minutes = qty * 60 if unit.startswith("ghant") else qty
+    return now_ist_dt + timedelta(minutes=total_minutes)
+
+
+def parse_explicit_dates_from_phrase(
+    phrase: str,
+    now_ist_dt: datetime,
+) -> tuple[list[date], bool]:
+    """Extract explicit calendar dates (e.g. '31st December') from a phrase.
+
+    Returns (distinct_valid_dates, had_invalid_date_token).
+    """
+    norm = normalize_text(phrase)
+    dates: list[date] = []
+    seen: set[date] = set()
+    matched_spans: list[tuple[int, int]] = []
+    had_invalid = False
+
+    def _add(day: int, month: int, year_raw: str | None) -> None:
+        nonlocal had_invalid
+        try:
+            if year_raw is not None:
+                d = datetime(int(year_raw), month, day, tzinfo=IST).date()
+            else:
+                year = now_ist_dt.year
+                d = datetime(year, month, day, tzinfo=IST).date()
+                if d < now_ist_dt.date():
+                    d = datetime(year + 1, month, day, tzinfo=IST).date()
+        except ValueError:
+            had_invalid = True
+            return
+        if d not in seen:
+            seen.add(d)
+            dates.append(d)
+
+    for m in _EXPLICIT_DMY_RE.finditer(norm):
+        matched_spans.append(m.span())
+        _add(int(m.group(1)), _MONTH_MAP[m.group(2).lower()], m.group(3))
+
+    for m in _EXPLICIT_MDY_RE.finditer(norm):
+        if any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans):
+            continue
+        _add(int(m.group(2)), _MONTH_MAP[m.group(1).lower()], m.group(3))
+
+    return dates, had_invalid
+
+
+def resolve_hour_from_phrase_cue(phrase: str) -> tuple[int, int] | None:
+    """Resolve an unambiguous (hour_24, minute) from a 12h clock time + cue inside phrase.
+
+    Returns None when a 24h time is present (so contradictory 24h times like 'subah 20:00'
+    are never overridden) or when the cue/hour combination is ambiguous or inconsistent.
+    """
+    norm = normalize_text(phrase)
+    if _H24_RE.search(norm):
+        return None
+    m = _EXACT_12H_RE.search(norm)
+    if not m:
+        return None
+    spoken_hr = int(m.group(1))
+    minute = int(m.group(2)) if m.group(2) is not None else 0
+    ampm = (m.group(3) or "").lower().replace(".", "")
+
+    if ampm == "am":
+        return (0 if spoken_hr == 12 else spoken_hr), minute
+    if ampm == "pm":
+        return (12 if spoken_hr == 12 else spoken_hr + 12), minute
+
+    matched_labels = [label for label, pat, _ in _CUE_HOUR_RULES if pat.search(norm)]
+    if not matched_labels:
+        return None
+    if "midnight" in matched_labels:
+        return (0, minute) if spoken_hr == 12 else None
+    if "noon" in matched_labels:
+        return (12, minute) if spoken_hr == 12 else None
+    if "morning" in matched_labels:
+        return (spoken_hr, minute) if 4 <= spoken_hr <= 11 else None
+    if "afternoon" in matched_labels:
+        if spoken_hr == 12:
+            return 12, minute
+        if 1 <= spoken_hr <= 4:
+            return spoken_hr + 12, minute
+        return None
+    if "evening" in matched_labels:
+        return (spoken_hr + 12, minute) if 4 <= spoken_hr <= 9 else None
+    if "night" in matched_labels:
+        if spoken_hr == 12:
+            return 0, minute
+        if 1 <= spoken_hr <= 3:
+            return spoken_hr, minute
+        if 7 <= spoken_hr <= 11:
+            return spoken_hr + 12, minute
+        return None
+    return None
+
+
 def _parse_hhmm(value: str | None) -> tuple[int, int] | None:
     if not value:
         return None
@@ -131,7 +315,36 @@ def _resolve_target_datetime_ist(
     if proposal.time_phrase and not is_real_time_phrase(transcript, proposal.time_phrase):
         return None, ["time_ist"], "Please confirm the exact date and time (IST)."
 
-    if not proposal.date_ist:
+    # Requests with no date/time signal must always ask with empty date/time fields.
+    if existing_time_ist is None:
+        if proposal.time_phrase and not has_any_date_or_time_signal(proposal.time_phrase):
+            return None, ["date_ist", "time_ist"], "Please specify a date and exact AM/PM time (IST)."
+        if not proposal.time_phrase and transcript.strip() and not has_any_date_or_time_signal(transcript):
+            return None, ["date_ist", "time_ist"], "Please specify a date and exact AM/PM time (IST)."
+
+    # Scoped relative duration ("in 2 hours", "30 minutes baad") resolved directly in code.
+    rel_source = proposal.time_phrase
+    if not rel_source and len(_REL_DURATION_RE.findall(normalize_text(transcript))) == 1:
+        rel_source = transcript
+    if rel_source:
+        rel_dt = parse_relative_duration_ist(rel_source, now_ist_dt)
+        if rel_dt is not None:
+            return rel_dt, [], None
+
+    # Scoped explicit calendar date ("31st December") resolved directly in code.
+    effective_date_str = proposal.date_ist.strip() if proposal.date_ist else None
+    if proposal.time_phrase:
+        explicit_dates, had_invalid_date = parse_explicit_dates_from_phrase(proposal.time_phrase, now_ist_dt)
+        if had_invalid_date or len(explicit_dates) > 1:
+            return (
+                None,
+                ["date_ist"],
+                f"Could not verify the date in '{proposal.time_phrase}'. Please confirm the exact date (IST).",
+            )
+        if len(explicit_dates) == 1:
+            effective_date_str = explicit_dates[0].strftime("%Y-%m-%d")
+
+    if not effective_date_str:
         missing.append("date_ist")
 
     explicit_cue_with_time = (
@@ -145,7 +358,7 @@ def _resolve_target_datetime_ist(
         prompt = proposal.ambiguity_reason or "Please specify an exact date and AM/PM time (IST)."
         return None, missing, prompt
 
-    assert proposal.date_ist is not None and proposal.time_ist is not None
+    assert effective_date_str is not None and proposal.time_ist is not None
     hhmm = _parse_hhmm(proposal.time_ist)
     if hhmm is None:
         return None, ["time_ist"], "Could not parse time. Please use a clear AM/PM time."
@@ -171,6 +384,11 @@ def _resolve_target_datetime_ist(
                 ["time_ist"],
                 f"The time {hhmm[0]:02d}:{hhmm[1]:02d} doesn't match '{proposal.time_phrase}' ({cue_label}). Please confirm AM or PM.",
             )
+        # If the part-of-day cue and minutes already agree, fix simple model hour arithmetic
+        # slips deterministically (e.g. "Aaj raat 9:30 baje" where model wrote 22:30 -> 21:30).
+        resolved_cue = resolve_hour_from_phrase_cue(proposal.time_phrase)
+        if resolved_cue is not None and hhmm[1] == resolved_cue[1]:
+            hhmm = resolved_cue
         # If time_phrase names a clock hour (1-12), the resolved 24h hour must match it mod 12
         # (catches model errors like "aaj rat 10 baje" -> 00:10 or "5 baje" -> 16:00).
         m_num = _BARE_HOUR_RE.search(normalize_text(proposal.time_phrase))
@@ -184,7 +402,7 @@ def _resolve_target_datetime_ist(
                 )
 
     try:
-        date_obj = datetime.strptime(proposal.date_ist.strip(), "%Y-%m-%d").date()
+        date_obj = datetime.strptime(effective_date_str, "%Y-%m-%d").date()
         dt = datetime(date_obj.year, date_obj.month, date_obj.day, hhmm[0], hhmm[1], tzinfo=IST)
     except ValueError:
         return None, ["date_ist", "time_ist"], "Could not parse date/time. Please specify exact IST time."
@@ -284,9 +502,9 @@ def validate_reminder(
         "notes": (proposal.body or "").strip()[:1000],
     }
     if missing:
-        if proposal.date_ist and re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal.date_ist.strip()):
+        if "date_ist" not in missing and proposal.date_ist and re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal.date_ist.strip()):
             payload["date_ist"] = proposal.date_ist.strip()
-        if proposal.time_ist and _parse_hhmm(proposal.time_ist) is not None and proposal.time_confidence == "exact":
+        if "time_ist" not in missing and proposal.time_ist and _parse_hhmm(proposal.time_ist) is not None and proposal.time_confidence == "exact":
             payload["time_ist"] = proposal.time_ist.strip()
     return ValidatedProposal(
         operation=operation,  # type: ignore[arg-type]
@@ -353,11 +571,11 @@ def validate_calendar_event(
         "notes": (proposal.body or "").strip()[:1000],
     }
     if missing:
-        if proposal.date_ist and re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal.date_ist.strip()):
+        if "date_ist" not in missing and proposal.date_ist and re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal.date_ist.strip()):
             payload["date_ist"] = proposal.date_ist.strip()
-        if proposal.time_ist and _parse_hhmm(proposal.time_ist) is not None and proposal.time_confidence == "exact":
+        if "time_ist" not in missing and proposal.time_ist and _parse_hhmm(proposal.time_ist) is not None and proposal.time_confidence == "exact":
             payload["time_ist"] = proposal.time_ist.strip()
-        if proposal.end_time_ist and _parse_hhmm(proposal.end_time_ist) is not None:
+        if not ({"date_ist", "time_ist"} <= set(missing)) and proposal.end_time_ist and _parse_hhmm(proposal.end_time_ist) is not None:
             payload["end_time_ist"] = proposal.end_time_ist.strip()
     return ValidatedProposal(
         operation=operation,  # type: ignore[arg-type]

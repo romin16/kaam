@@ -46,7 +46,7 @@ Time rules (IST = Asia/Kolkata):
 Corrections:
 - If open_tasks is non-empty and the user corrects or cancels an open task ("nahi, 5 baje", "नाही, संध्याकाळी 5 वाजता", "cancel kar do"), set intent="correction", operation="update" or "cancel", and target_task_id to the exact matching id from open_tasks."""
 
-JSON_SHAPE_EXAMPLE = """Return ONLY one compact JSON object (NO extra keys like time_zone, target_email, end_time_ics, target_id, or empty key "").
+JSON_SHAPE_EXAMPLE = """Return ONLY one compact JSON object (NO extra keys like start_at_ist, time_zone, target_email, end_time_ics, target_id, or empty key "").
 Top-level keys (ALL 5 required):
 - "intent": "actionable" | "correction" | "chitchat" | "refused" | "partial"
 - "detected_language": "en-IN" | "hi-IN" | "mr-IN" | "mixed"

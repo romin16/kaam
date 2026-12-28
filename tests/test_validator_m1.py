@@ -504,3 +504,87 @@ def test_hour_must_match_cue_including_12_baje_and_raat_after_midnight() -> None
     upd_out, _ = validate_planner_output(p_upd, transcript="Nahi, 5 baje.", now_ist_dt=now_eve, open_tasks=open_tasks)
     assert upd_out[0].status == "awaiting_approval"
     assert upd_out[0].due_at_ist == "2026-12-28T17:00:00+05:30"
+
+
+def test_deterministic_cue_math_relative_duration_explicit_date_and_empty_fields() -> None:
+    # 1. eval-12 pattern: "Aaj raat 9:30 baje" resolves to 21:30 even if model blunders 22:30.
+    p_12 = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Call mummy",
+            time_phrase="Aaj raat 9:30 baje",
+            date_ist="2026-12-25",
+            time_ist="22:30",
+            time_confidence="exact",
+        )
+    ])
+    o_12, _ = validate_planner_output(p_12, transcript="Aaj raat 9:30 baje mummy ko call", now_ist_dt=NOW)
+    assert o_12[0].status == "awaiting_approval"
+    assert o_12[0].due_at_ist == "2026-12-25T21:30:00+05:30"
+
+    # 2. eval-11 pattern: "in 2 hours" resolves even if model omits date_ist.
+    p_11 = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Stretch",
+            time_phrase="in 2 hours",
+            date_ist=None,
+            time_ist=None,
+            time_confidence="exact",
+        )
+    ])
+    o_11, _ = validate_planner_output(p_11, transcript="Remind me in 2 hours to stretch.", now_ist_dt=NOW)
+    assert o_11[0].status == "awaiting_approval"
+    assert o_11[0].due_at_ist == "2026-12-25T12:30:00+05:30"
+
+    # 3. eval-13 pattern: explicit "31st December" overrides model's wrong 2027-01-01.
+    p_13 = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Submit video",
+            time_phrase="31st December at 11 AM",
+            date_ist="2027-01-01",
+            time_ist="11:00",
+            time_confidence="exact",
+        )
+    ])
+    o_13, _ = validate_planner_output(p_13, transcript="Set a reminder for 31st December at 11 AM to submit video.", now_ist_dt=NOW)
+    assert o_13[0].status == "awaiting_approval"
+    assert o_13[0].due_at_ist == "2026-12-31T11:00:00+05:30"
+
+    # Conflicting / invalid explicit date must ask (never approve-ready).
+    p_bad_date = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Bad date",
+            time_phrase="31st February at 11 AM",
+            date_ist="2027-03-03",
+            time_ist="11:00",
+            time_confidence="exact",
+        )
+    ])
+    o_bad, _ = validate_planner_output(p_bad_date, transcript="Remind 31st February at 11 AM", now_ist_dt=NOW)
+    assert o_bad[0].status == "needs_input"
+    assert "date_ist" in o_bad[0].missing_fields
+
+    # 4. eval-19 pattern: no date/time signal -> needs_input with EMPTY date/time even if model invents them.
+    p_19 = _plan([
+        Proposal(
+            operation="create",
+            action_type="calendar_event",
+            title="Team sync meeting",
+            time_phrase="Team sync meeting calendar pe daal do",
+            date_ist="2026-12-25",
+            time_ist="10:30",
+            time_confidence="exact",
+        )
+    ])
+    o_19, _ = validate_planner_output(p_19, transcript="Team sync meeting calendar pe daal do.", now_ist_dt=NOW)
+    assert o_19[0].status == "needs_input"
+    assert set(o_19[0].missing_fields) == {"date_ist", "time_ist"}
+    assert "date_ist" not in o_19[0].payload
+    assert "time_ist" not in o_19[0].payload

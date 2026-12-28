@@ -30,13 +30,13 @@ flowchart LR
 | Stage | Model & Mode | Measured Latency |
 |---|---|---|
 | **STT** | `saaras:v4` (`mode=codemix`, `language_code=unknown`, ≤30 s REST limit) | `261–266 ms` |
-| **Planner** | `sarvam-105b` (`reasoning_effort=none`, `temperature=0`, `max_tokens=2048`, `json_object` + Pydantic + 1 repair retry) | `364–463 ms` (52-case eval `p50=414 ms`, `p95=763 ms`) |
+| **Planner** | `sarvam-105b` (`reasoning_effort=none`, `temperature=0`, `max_tokens=2048`, `json_object` + Pydantic + 1 repair retry) | `364–463 ms` (52-case eval `p50=361 ms`, `p95=1014 ms`) |
 | **TTS** | `bulbul:v3` (`text` + `language_code`, `mixed` → `hi-IN`, server-generated `reply_id` only) | `659–818 ms` |
 
 ### Eval Results (`evals/cases.jsonl`, 52 cases — 28 Dec 2026)
-- **Final full 52-case live run:** **`47/52 (90.4%)`**, `p50=414 ms`, `p95=763 ms` (Pass 1 before root-cause fixes: `42/52 (80.8%)`, `p50=556 ms`, `p95=3219 ms`).
-- **100%** on multi-task (`eval-21`–`23`, `31`, `32`), corrections (`eval-24`–`26`), chit-chat (`eval-27`–`28`), refusals/prompt-injection (`eval-29`–`30`), email drafts (`eval-33`–`35`), and all 9 new cue/midnight/boundary cases (`eval-44`–`52`).
-- Zero false approvals on ambiguous times; 5 remaining misses failed safely (`needs_input` / fail-closed) or slipped `31st December` → `2027-01-01`. See [docs/PROGRESS.md](docs/PROGRESS.md) for root causes.
+- **Final full 52-case live run:** **`50/52 (96.2%)`**, `p50=361 ms`, `p95=1014 ms` (previous passes: `42/52 (80.8%)` → `47/52 (90.4%)` → **`50/52 (96.2%)`**).
+- **50/50** on `eval-01`–`eval-18`, `eval-20`–`eval-22`, `eval-24`–`eval-52` — including deterministic relative duration (`eval-11`), cue math (`eval-12`), explicit calendar dates (`eval-13`), multi-task scoping (`eval-31`, `eval-32`), corrections (`eval-24`–`26`), chit-chat (`eval-27`–`28`), refusals/prompt-injection (`eval-29`–`30`), email drafts (`eval-33`–`35`), and all cue/midnight/boundary cases (`eval-36`–`52`).
+- Zero false approvals on ambiguous times. The 2 remaining misses failed safely: `eval-19` (model emitted forbidden `start_at_ist` twice; Pydantic rejected and failed closed) and `eval-23` (model left `note` body empty; validator sent it to `needs_input`). See [docs/PROGRESS.md](docs/PROGRESS.md) for full details.
 
 ## Windows CMD Setup (Local)
 

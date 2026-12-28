@@ -171,6 +171,34 @@
 
 ---
 
+## Final Accuracy Round — Deterministic Code Resolution (DONE — 28 Dec 2026)
+
+Accuracy work is **STOPPED** after this final 52-case run.
+
+### Findings on `eval-12` & `eval-42` (Live Inspection)
+- `eval-12` (`"Aaj raat 9:30 baje mummy ko call karne ka reminder lagao."`): model returned `{"intent":"actionable","detected_language":"hi-IN","proposals":[{"operation":"create","action_type":"reminder","title":"Aaj raat 9:30 baje mummy ko call karne ka reminder lagao","time_phrase":"Aaj raat 9:30 baje","date_ist":"2026-12-25","time_ist":"22:30","time_confidence":"exact","alarm_minutes_before":0}],"refusals":[],"user_message":""}`. The spoken clock-hour consistency check (`22 % 12 == 10 != 9`) caught the model's `9 + 12 = 22` arithmetic slip and sent it to `needs_input`.
+- `eval-42` (`"udya sandhyakali 6 vajta report pathvaycha reminder lav"`): passed on re-inspection (`539ms`), confirming Pass 2's miss was a transient model slip.
+
+### Done (No New Features)
+- `kaam/validator.py`:
+  - Added `has_any_date_or_time_signal()`, `parse_relative_duration_ist()`, `parse_explicit_dates_from_phrase()`, and `resolve_hour_from_phrase_cue()` (all scoped to `time_phrase`).
+  - Relative duration (`"in N hours/minutes"`, `"N ghante/minute mein/baad"`) resolved directly from `now_ist_dt`.
+  - Explicit calendar dates (`"31st December"`) resolved directly in code; invalid date tokens or multiple distinct dates force `needs_input` (`["date_ist"]`).
+  - Deterministic cue math fixes model hour arithmetic slips (like `raat 9:30` → model `22:30` fixed to `21:30`) **only** when `hour_matches_time_cue` and minutes already agree, so contradictory cues (`subah 20:00`, `shaam 06:00`) and minute swaps (`rat 10 baje` → `00:10`) still fail closed to `needs_input`.
+  - Requests with no date/time signal (when `transcript.strip()` is non-empty, preserving `PATCH` UI edits) end as `needs_input` with `date_ist`/`time_ist` omitted from payload even if the model invents them.
+- `kaam/sarvam/planner.py`: explicitly listed `start_at_ist` among forbidden extra keys.
+- `tests/test_validator_m1.py`: added `test_deterministic_cue_math_relative_duration_explicit_date_and_empty_fields()`.
+
+### Eval & Test Results (28 Dec 2026)
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -q` → `35 passed, 1 warning in 1.64s`
+- **Final 52-case live run (`--live --delay 2.5`):** **`50/52 (96.2%) | p50=361ms | p95=1014ms`** (100% pass on `eval-11`, `eval-12`, `eval-13`, `eval-42`, and `eval-01`–`eval-18`, `eval-20`–`eval-22`, `eval-24`–`eval-52`).
+- Remaining 2 failures (both failed safely, zero false approvals):
+  1. `eval-19` (`missing_details_no_date_no_time`): `sarvam-105b` emitted extra forbidden key `proposals.0.start_at_ist='10:30'` on both attempts → Pydantic `extra="forbid"` rejected and failed closed with `planner_error`.
+  2. `eval-23` (`multi_task_partial_needs_input`): model left `note` body/checklist empty → validator safely returned `needs_input` (`missing_fields=['body']`).
+
+---
+
 ## M5 — Lotus UI & Installable PWA (DONE — 26 Dec 2026)
 
 ### Done
