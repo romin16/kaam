@@ -36,22 +36,24 @@ Refusals vs drafts (CRITICAL):
 Time rules (IST = Asia/Kolkata):
 - Resolve relative dates ("kal"/"udya" = +1 day, "parson"/"parva" = +2 days, "aaj" = today, "in 2 hours" = now_ist + 2h). Use the provided next_7_days table for weekday names ("next Monday", "Somwar", etc.).
 - For EVERY timed task (reminder, calendar_event), set time_phrase to the EXACT verbatim substring from the transcript referring to THAT task's date/time. NEVER borrow "subah"/"morning"/"evening" from another task in the same sentence.
-- If a 1-12 hour has a clear part-of-day cue inside THAT task's time_phrase (AM/PM, subah/subhe/subha/suba/savere/sawere/morning, dopahar/dopher/dupahar/afternoon, shaam/sham/saam/evening, raat/rat/night, sakali/dupari/sandhyakali/ratri), set time_confidence="exact" and fill 24h time_ist.
-- If a 1-12 hour has NO AM/PM or part-of-day cue inside THAT task's time_phrase (e.g. "kal 5 baje", "kal 8 baje", "उद्या ५ वाजता"), set time_confidence="ambiguous" and time_ist=null (EXCEPTION: during an update to an open_task that already has an unambiguous stored time, e.g. "Nahi, 5 baje" on a 16:00 reminder, inherit its AM/PM and use operation="update" with target_task_id).
+- If a 1-12 hour has a clear part-of-day cue inside THAT task's time_phrase (AM/PM, subah/subhe/subha/suba/savere/sawere/morning, dopahar/dopher/dopehar/dupahar/duphar/afternoon, shaam/sham/saam/sanjhe/sanjh/evening, raat/rat/night, sakali/dupari/sandhyakali/ratri), set time_confidence="exact" and fill 24h time_ist (e.g. raat 10 baje=22:00, raat 12 baje=00:00, raat 1 baje=01:00 upcoming night, dopahar 12 baje=12:00).
+- If a 1-12 hour has NO AM/PM or part-of-day cue inside THAT task's time_phrase (e.g. "kal 5 baje", "kal 8 baje", "kal 12 baje"), set time_confidence="ambiguous" and time_ist=null (EXCEPTION: during an update to an open_task that already has an unambiguous stored time, e.g. "Nahi, 5 baje" on a 16:00 reminder, inherit its AM/PM and output the NEW time_ist="17:00" with operation="update" and target_task_id).
 - If a time phrase has only a part of day without a clock hour (e.g. "kal shaam ko", "उद्या संध्याकाळी"), set time_confidence="missing" and time_ist=null.
-- If date is given without time, still fill date_ist and leave time_ist=null.
+- If NO date is spoken at all, set date_ist=null (never default to today). If date is given without time, fill date_ist and leave time_ist=null.
+- When an explicit calendar date like "31st December" is spoken, use that EXACT date (YYYY-12-31) — never shift it by a day.
 - Never compute timezone offsets yourself: use YYYY-MM-DD for date_ist and 24-hour HH:MM for time_ist/end_time_ist.
 
 Corrections:
-- If open_tasks is non-empty and the user corrects or cancels an open task ("nahi, 5 baje", "नाही, संध्याकाळी ५ वाजता", "cancel kar do"), set intent="correction", operation="update" or "cancel", and target_task_id to the exact matching id from open_tasks."""
+- If open_tasks is non-empty and the user corrects or cancels an open task ("nahi, 5 baje", "नाही, संध्याकाळी 5 वाजता", "cancel kar do"), set intent="correction", operation="update" or "cancel", and target_task_id to the exact matching id from open_tasks."""
 
-JSON_SHAPE_EXAMPLE = """Return ONLY a single compact JSON data object (no extra keys, never return a JSON schema definition). Use ONLY these exact values for detected_language: "en-IN", "hi-IN", "mr-IN", or "mixed". Required top-level keys:
+JSON_SHAPE_EXAMPLE = """Return ONLY one compact JSON object (NO extra keys like time_zone, target_email, end_time_ics, target_id, or empty key "").
+Top-level keys (ALL 5 required):
 - "intent": "actionable" | "correction" | "chitchat" | "refused" | "partial"
 - "detected_language": "en-IN" | "hi-IN" | "mr-IN" | "mixed"
-- "proposals": array (max 8) of objects with ONLY these keys:
-  {"operation":"create","target_task_id":null,"action_type":"note","title":"short title","time_phrase":null,"date_ist":null,"time_ist":null,"end_time_ist":null,"time_confidence":"not_needed","ambiguity_reason":null,"location":null,"recipient_name":null,"recipient_phone":null,"to_email":null,"subject":null,"message":null,"body":null,"checklist":[],"alarm_minutes_before":null}
-- "refusals": array (max 8) of {"reason":"short reason","snippet":"exact transcript part"}
-- "user_message": string ("" unless intent is "chitchat")"""
+- "proposals": array (max 8). Each item MUST have "operation", "action_type", "title". OMIT unused optional fields. Allowed optional keys ONLY:
+  target_task_id, time_phrase, date_ist, time_ist, end_time_ist, time_confidence, ambiguity_reason, location, recipient_name, recipient_phone, to_email, subject, message, body, checklist, alarm_minutes_before
+- "refusals": array (max 8) of {"reason":"...","snippet":"..."}
+- "user_message": "" (unless intent is "chitchat")"""
 
 
 class PlannerError(RuntimeError):
@@ -150,12 +152,14 @@ class SarvamPlannerClient:
             )
         except ValueError:
             pass
+        # Normalize Devanagari numerals in the prompt copy only (original transcript stays untouched in DB/UI).
+        planner_transcript = transcript.translate(str.maketrans("०१२३४५६७८९", "0123456789"))
         context = json.dumps(open_tasks or [], ensure_ascii=False)
         messages: list[dict[str, str]] = [
             {"role": "system", "content": SYSTEM_PROMPT + slice_hint + schema_hint},
             {
                 "role": "user",
-                "content": f"now_ist={now_ist}{day_label}{cal_hint}\nopen_tasks={context}\nTranscript: {transcript}",
+                "content": f"now_ist={now_ist}{day_label}{cal_hint}\nopen_tasks={context}\nTranscript: {planner_transcript}",
             },
         ]
 

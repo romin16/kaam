@@ -142,6 +142,35 @@
 
 ---
 
+## Phase 2 — Accuracy Only (DONE — 28 Dec 2026)
+
+### Done (No New Features)
+- `kaam/validator.py`:
+  - Added `sanjhe`/`sanjh` (evening `16–21`) and `dopehar`/`duphar` (afternoon `12–16`), whole-word match only.
+  - Added explicit `raat` after-midnight rule: `"aaj raat 12 baje"` / `"aaj raat 1 baje"` (hours `0–3` with night cue on today's date when already past) rolls forward `+1 day` to tonight's upcoming midnight/early-morning IST.
+  - Added **spoken clock-hour consistency check** (`(hhmm[0] % 12) == (spoken_12 % 12)`) catching model bugs like `"aaj rat 10 baje"` → `00:10` (`eval-40`) and `"5 baje"` → `16:00` (`eval-24`). On contextual `update` to an unambiguous open task, uses spoken hour + inherited AM/PM.
+- `kaam/sarvam/planner.py`:
+  - Removed 18-null-key bloat from `JSON_SHAPE_EXAMPLE` (only `operation`/`action_type`/`title` required; omit unused optional fields) to eliminate invented keys and whitespace loops.
+  - Normalized Devanagari numerals `०`–`९` → `0`–`9` in the prompt copy sent to `sarvam-105b` (original transcript kept untouched in DB/UI; fixes `eval-25`).
+  - Added explicit rules for `date_ist=null` when no date is spoken, exact explicit calendar dates, and `sanjhe`/`dopehar`/`duphar`/`raat 12 baje`/`raat 1 baje`.
+- `evals/cases.jsonl`: added `eval-44`–`eval-52` (**52 cases total**; no existing expected answers weakened or modified): `sanjhe`, `dopehar`, `dupahar`, `dopahar 12 baje`, `raat 12 baje`, `raat 1 baje`, bare `kal 12 baje`, `subhedar` non-cue, contradictory `subah 20:00`.
+- `tests/test_validator_m1.py`: added tests for `raat` after-midnight rollover, `sanjhe`/`dopehar`/`duphar` whole-word check, `aaj rat 10 baje` + `00:10` rejection, and `update` spoken-hour resolution (`5 baje` on `16:00` → `17:00`).
+
+### Eval & Test Results (28 Dec 2026)
+- `uv run ruff check .` → `All checks passed!`
+- `uv run pytest -q` → `34 passed, 1 warning in 1.83s`
+- **Pass 1 (52 cases, `--live --delay 2.5`):** `42/52 (80.8%) | p50=556ms | p95=3219ms`
+  - Root cause A — JSON bloat / extra keys / whitespace loop (4): `eval-29`, `eval-30`, `eval-33`, `eval-43`
+  - Root cause B — Validator missing spoken-hour check (2): `eval-40` (`00:10` for `rat 10`), `eval-24` (`16:00` echoed for `5 baje`)
+  - Root cause C — Devanagari numeral blind spot (1): `eval-25` (`५` misread as missing hour)
+  - Root cause D — Model date / multi-task slips (3): `eval-13` (`31st Dec` → `2027-01-01`), `eval-19` (defaulted `date_ist` to today), `eval-23` (dropped note task)
+- **Pass 2 after root-cause fixes (52 cases, `--live --delay 2.5`):**
+  - **`47/52 (90.4%) | p50=414ms | p95=763ms`** (**+5 cases, p95 4.2× faster**)
+  - 5 remaining misses (all safe failures or date slip): `eval-11` (`in 2 hours` omitted `date_ist`), `eval-12` (`aaj raat 9:30` `needs_input`), `eval-13` (`31st Dec` → `2027-01-01`), `eval-19` (invented `start_at_ist`, failed closed), `eval-42` (`udya sandhyakali 6 vajta` `needs_input`).
+- `uv run python scripts/check_secrets.py` → `Secret scan passed: no configured secret, email, or phone patterns found.`
+
+---
+
 ## M5 — Lotus UI & Installable PWA (DONE — 26 Dec 2026)
 
 ### Done

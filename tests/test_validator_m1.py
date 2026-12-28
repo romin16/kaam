@@ -430,3 +430,77 @@ def test_hour_must_match_cue_including_12_baje_and_raat_after_midnight() -> None
     bare_out, _ = validate_planner_output(p_bare_12, transcript="Reminder kal 12 baje", now_ist_dt=NOW)
     assert bare_out[0].status == "needs_input"
     assert "time_ist" in bare_out[0].missing_fields
+
+    # "aaj raat 12 baje" / "aaj raat 1 baje" spoken at 19:30 rolls forward to upcoming night (+1 day).
+    now_eve = datetime(2026, 12, 27, 19, 30, tzinfo=IST)
+    for phrase, model_time, expected_iso in (
+        ("aaj raat 12 baje", "00:00", "2026-12-28T00:00:00+05:30"),
+        ("aaj raat 1 baje", "01:00", "2026-12-28T01:00:00+05:30"),
+    ):
+        p_night = _plan([
+            Proposal(
+                operation="create",
+                action_type="reminder",
+                title="Night check",
+                time_phrase=phrase,
+                date_ist="2026-12-27",
+                time_ist=model_time,
+                time_confidence="exact",
+            )
+        ])
+        night_out, _ = validate_planner_output(p_night, transcript=f"{phrase} reminder", now_ist_dt=now_eve)
+        assert night_out[0].status == "awaiting_approval"
+        assert night_out[0].due_at_ist == expected_iso
+
+    # New variants sanjhe / dopehar / duphar must match whole words only.
+    from kaam.validator import has_time_cue_in_phrase
+
+    for good in ("kal sanjhe 7 baje", "kal dopehar 1 baje", "kal duphar 3 baje"):
+        assert has_time_cue_in_phrase(good) is True, good
+    assert has_time_cue_in_phrase("kal sanjheer 7 baje") is False
+
+    # Spoken clock hour must agree with resolved 24h hour mod 12 (catches "aaj rat 10 baje" -> 00:10).
+    p_rat10 = _plan([
+        Proposal(
+            operation="create",
+            action_type="reminder",
+            title="Dawai",
+            time_phrase="aaj rat 10 baje",
+            date_ist="2026-12-27",
+            time_ist="00:10",
+            time_confidence="exact",
+        )
+    ])
+    rat10_out, _ = validate_planner_output(p_rat10, transcript="aaj rat 10 baje dawai", now_ist_dt=now_eve)
+    assert rat10_out[0].status == "needs_input"
+    assert "time_ist" in rat10_out[0].missing_fields
+
+    # Update with bare "5 baje" on open 16:00 task resolves to 17:00 even if model echoes 16:00.
+    open_tasks = [
+        {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "action_type": "reminder",
+            "status": "awaiting_approval",
+            "title": "Doctor",
+            "due_at_ist": "2026-12-28T16:00:00+05:30",
+            "payload": {"title": "Doctor", "due_at_ist": "2026-12-28T16:00:00+05:30"},
+        }
+    ]
+    p_upd = _plan(
+        [
+            Proposal(
+                operation="update",
+                target_task_id="11111111-1111-4111-8111-111111111111",
+                action_type="reminder",
+                title="Doctor",
+                time_phrase="5 baje",
+                date_ist="2026-12-28",
+                time_ist="16:00",
+                time_confidence="exact",
+            )
+        ],
+        intent="correction",
+    )
+    upd_out, _ = validate_planner_output(p_upd, transcript="Nahi, 5 baje.", now_ist_dt=now_eve, open_tasks=open_tasks)
+    assert upd_out[0].status == "awaiting_approval"
+    assert upd_out[0].due_at_ist == "2026-12-28T17:00:00+05:30"

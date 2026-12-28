@@ -30,12 +30,13 @@ flowchart LR
 | Stage | Model & Mode | Measured Latency |
 |---|---|---|
 | **STT** | `saaras:v4` (`mode=codemix`, `language_code=unknown`, ≤30 s REST limit) | `261–266 ms` |
-| **Planner** | `sarvam-105b` (`reasoning_effort=none`, `temperature=0`, `max_tokens=2048`, `json_object` + Pydantic + 1 repair retry) | `364–463 ms` (eval `p50=716 ms`) |
+| **Planner** | `sarvam-105b` (`reasoning_effort=none`, `temperature=0`, `max_tokens=2048`, `json_object` + Pydantic + 1 repair retry) | `364–463 ms` (52-case eval `p50=414 ms`, `p95=763 ms`) |
 | **TTS** | `bulbul:v3` (`text` + `language_code`, `mixed` → `hi-IN`, server-generated `reply_id` only) | `659–818 ms` |
 
-### Eval Results (`evals/cases.jsonl`, 35 cases)
-- Initial full 35-case live run: **28/35 (80.0%)**, `p50=716 ms`, `p95=2889 ms` (0 prompt-injection failures, 0 ambiguous-time false approvals).
-- After root-cause fixes (`next_7_days` table, checklist rule, verbatim phone rule, `end_time_ist=null` rule, send-vs-draft guard, date inheritance on open `needs_input` updates), targeted re-runs passed all 7 previously failing cases (`eval-03, eval-06, eval-08, eval-20, eval-25, eval-29, eval-32`). A full 35-case regression run is listed as a pre-submission check in [docs/PROGRESS.md](docs/PROGRESS.md).
+### Eval Results (`evals/cases.jsonl`, 52 cases — 28 Dec 2026)
+- **Final full 52-case live run:** **`47/52 (90.4%)`**, `p50=414 ms`, `p95=763 ms` (Pass 1 before root-cause fixes: `42/52 (80.8%)`, `p50=556 ms`, `p95=3219 ms`).
+- **100%** on multi-task (`eval-21`–`23`, `31`, `32`), corrections (`eval-24`–`26`), chit-chat (`eval-27`–`28`), refusals/prompt-injection (`eval-29`–`30`), email drafts (`eval-33`–`35`), and all 9 new cue/midnight/boundary cases (`eval-44`–`52`).
+- Zero false approvals on ambiguous times; 5 remaining misses failed safely (`needs_input` / fail-closed) or slipped `31st December` → `2027-01-01`. See [docs/PROGRESS.md](docs/PROGRESS.md) for root causes.
 
 ## Windows CMD Setup (Local)
 

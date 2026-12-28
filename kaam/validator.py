@@ -17,8 +17,8 @@ _BARE_HOUR_RE = re.compile(
 _TIME_CUE_RE = re.compile(
     r"\b(?:am|pm|a\.m\.|p\.m\.|"
     r"subah|subhe|subha|suba|savere|sawere|morning|"
-    r"dopahar|dopher|dupahar|afternoon|"
-    r"shaam|sham|saam|evening|"
+    r"dopahar|dopher|dopehar|dupahar|duphar|afternoon|"
+    r"shaam|sham|saam|sanjhe|sanjh|evening|"
     r"raat|rat|night|"
     r"sakali|dupari|sandhyakali|ratri|"
     r"noon|midnight)\b|"
@@ -80,12 +80,12 @@ _CUE_HOUR_RULES: tuple[tuple[str, re.Pattern[str], frozenset[int]], ...] = (
     ),
     (
         "afternoon",
-        re.compile(r"\b(?:dopahar|dopher|dupahar|afternoon|dupari)\b|(?:दोपहर|दुपारी)", re.I),
+        re.compile(r"\b(?:dopahar|dopher|dopehar|dupahar|duphar|afternoon|dupari)\b|(?:दोपहर|दुपारी)", re.I),
         frozenset(range(12, 17)),
     ),
     (
         "evening",
-        re.compile(r"\b(?:shaam|sham|saam|evening|sandhyakali)\b|(?:शाम|संध्याकाळी)", re.I),
+        re.compile(r"\b(?:shaam|sham|saam|sanjhe|sanjh|evening|sandhyakali)\b|(?:शाम|संध्याकाळी)", re.I),
         frozenset(range(16, 22)),
     ),
     (
@@ -155,7 +155,9 @@ def _resolve_target_datetime_ist(
         if existing_time_ist is None:
             return None, ["time_ist"], f"Did you mean AM or PM for '{proposal.time_phrase}'?"
         # Allow inheriting AM/PM from an unambiguous existing open task during an update.
-        hour = hhmm[0] % 12
+        m_spoken = _BARE_HOUR_RE.search(normalize_text(proposal.time_phrase))
+        spoken_hr = int(m_spoken.group(1)) if m_spoken else (hhmm[0] % 12)
+        hour = spoken_hr % 12
         if existing_time_ist.hour >= 12:
             hour += 12
         hhmm = (hour, hhmm[1])
@@ -169,12 +171,34 @@ def _resolve_target_datetime_ist(
                 ["time_ist"],
                 f"The time {hhmm[0]:02d}:{hhmm[1]:02d} doesn't match '{proposal.time_phrase}' ({cue_label}). Please confirm AM or PM.",
             )
+        # If time_phrase names a clock hour (1-12), the resolved 24h hour must match it mod 12
+        # (catches model errors like "aaj rat 10 baje" -> 00:10 or "5 baje" -> 16:00).
+        m_num = _BARE_HOUR_RE.search(normalize_text(proposal.time_phrase))
+        if m_num:
+            spoken_12 = int(m_num.group(1)) % 12
+            if (hhmm[0] % 12) != spoken_12:
+                return (
+                    None,
+                    ["time_ist"],
+                    f"The time {hhmm[0]:02d}:{hhmm[1]:02d} doesn't match the hour spoken in '{proposal.time_phrase}'. Please confirm the time.",
+                )
 
     try:
         date_obj = datetime.strptime(proposal.date_ist.strip(), "%Y-%m-%d").date()
         dt = datetime(date_obj.year, date_obj.month, date_obj.day, hhmm[0], hhmm[1], tzinfo=IST)
     except ValueError:
         return None, ["date_ist", "time_ist"], "Could not parse date/time. Please specify exact IST time."
+
+    # Explicit "raat" after-midnight rule: e.g. "aaj raat 12 baje" or "aaj raat 1 baje"
+    # spoken earlier the same calendar day refers to the upcoming night (next day 00:00-03:59).
+    if (
+        proposal.time_phrase
+        and dt <= now_ist_dt
+        and date_obj == now_ist_dt.date()
+        and hhmm[0] in {0, 1, 2, 3}
+        and re.search(r"\b(?:raat|rat|night|ratri|midnight)\b|(?:रात|रात्री)", normalize_text(proposal.time_phrase), re.I)
+    ):
+        dt = dt + timedelta(days=1)
 
     if dt <= now_ist_dt:
         return None, ["time_ist"], "That time has already passed. Did you mean tomorrow?"
