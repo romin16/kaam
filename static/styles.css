@@ -30,10 +30,7 @@ body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  background-image:
-    radial-gradient(620px 420px at 50% 180px, rgba(184, 51, 106, 0.14), transparent 72%),
-    radial-gradient(480px 320px at 50% 0%, rgba(232, 161, 58, 0.05), transparent 70%);
-  background-repeat: no-repeat;
+  background: var(--bg);
 }
 
 .shell {
@@ -411,4 +408,108 @@ textarea { width: 100%; min-height: 70px; resize: vertical; }
   .lotus-no-webgl.recording {
     animation: none !important;
   }
+}
+
+/* Lotus on water: wide open stage, no circle around it */
+.lotus-btn.lotus-webgl-active {
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  max-height: none;
+  aspect-ratio: 4 / 3;
+  border: 0;
+  border-radius: 20px;
+  background: none;
+  box-shadow: none;
+}
+.lotus-btn.lotus-webgl-active:hover,
+.lotus-btn.lotus-webgl-active:active { transform: none; }
+.lotus-btn.lotus-webgl-active .lotus-canvas { position: absolute; inset: 0; }
+.pip-mode .lotus-btn.lotus-webgl-active { width: 140px; height: 105px; }
+
+/* Borderless look (CSS only) */
+.recorder-card,
+.reply-card,
+#notes-list .card {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+}
+.recorder-card {
+  padding: 0 0 12px;
+  margin-bottom: 18px;
+}
+.reply-card {
+  padding: 8px 0 12px;
+  margin-bottom: 16px;
+}
+#notes-list .card {
+  padding: 8px 0;
+  margin-bottom: 6px;
+}
+
+.lotus-btn {
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+
+#tasks-list .card {
+  background: #110F17;
+  border: 0;
+  box-shadow: none;
+}
+
+.tabs-row {
+  border-bottom: 0;
+  padding-bottom: 0;
+  gap: 18px;
+}
+.tab-btn {
+  flex: 0 0 auto;
+  padding: 8px 2px 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+}
+.tab-btn:hover { color: var(--text); }
+.tab-btn.active {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid var(--pink-light);
+  color: var(--text);
+}
+
+input[type="text"],
+input[type="password"],
+input[type="date"],
+input[type="time"],
+textarea {
+  background: #110F17;
+  border: 1px solid transparent;
+}
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--pink-light);
+  outline-offset: 2px;
+  border-color: var(--pink-light);
+  box-shadow: none;
+}
+
+.btn:focus-visible,
+.tab-btn:focus-visible,
+.lotus-btn:focus-visible {
+  outline: 2px solid var(--pink-light);
+  outline-offset: 3px;
+}
+
+.lotus-stage:not(:has(.lotus-btn.recording)) .timer,
+.lotus-stage:not(:has(.lotus-btn.recording)) .progress-track {
+  display: none;
+}
+.lotus-stage:not(:has(.lotus-btn.recording)) .timer-row:has(#stop-tts-btn.hidden) {
+  display: none;
 }

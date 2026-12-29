@@ -4,6 +4,7 @@ Adapted from ARYA's scripts/check_secrets.py; extended with SARVAM_API_KEY.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -31,6 +32,21 @@ _EMAIL = re.compile(r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-]
 _PHONE = re.compile(r"(?<!\w)(?:\+|00)?\d[\d\s().-]{8,}\d(?!\w)")
 _PLACEHOLDER_VALUES = {"your_api_key_here", "your_sarvam_api_key_here", "replace_me", "changeme", "placeholder", "test_key", "test-key", "secret-demo"}
 _ALLOWED_EXAMPLE_PHONES = {"9820012345", "09820012345", "919820012345"}
+_THREE_JS_PATH = "static/vendor/three.min.js"
+_THREE_JS_MATH_CONSTANT_HASHES = frozenset(
+    {
+        "f807212b6748a8300fc3702322caa515edf0a6ed9bbc86e94c451e351b080c60",  # UINT32_MAX
+        "972dcafa6fb4c2c88bce752fca4ab18c6bd88599330a4ad9813915b05bfbe76d",  # INT32_MAX
+        "e999faef67425098bcccbf5df321403a22852ab63010f50902e17f3c168c448a",  # INT32_MAX - 1
+        "a35739162e75f5ff1aac0d80ebcd2a23158148cc8bf38fc0a770119f9a28968a",  # 0x55555555
+        "0e61fa510f8986b541fe372152d7d205a6c7aa8edca227210d9784e2b4fcb38f",  # sRGB coeff
+        "fd3314ab1b68e99f6f3f743930ca4eaac248da8b07a2893a29fb7fa8c3059130",  # sRGB coeff frac
+        "238e4639c16539fdcca9e6399d71348a8941cfc8d93e48f8709f88fe0ff9dc30",  # 1 / 12.92
+        "613dacf91fb47662015092df0b44482523fa61433b234abe24854305dc3761f3",  # 1 / 12.92 frac
+        "f42c607204f75d63448286b380755eb330cb34c248ec0bb281c6ae161dd798a7",  # 1 / 1.055
+        "c924d6d140c8f30c4a19519e7a6bd671e7a76d4b08dc98d0a515e8d817d5d055",  # 1 / 1.055 frac
+    }
+)
 
 
 def _is_placeholder(value: str) -> bool:
@@ -42,7 +58,7 @@ def _is_placeholder(value: str) -> bool:
     )
 
 
-def scan_text(text: str) -> set[str]:
+def scan_text(text: str, *, path: str | None = None) -> set[str]:
     """Return finding categories only; never return the matched content."""
     findings: set[str] = set()
     for label, pattern in _SECRET_PATTERNS:
@@ -58,7 +74,10 @@ def scan_text(text: str) -> set[str]:
             findings.add("email address")
 
     for match in _PHONE.finditer(text):
-        digits = re.sub(r"\D", "", match.group(0)).translate(str.maketrans("०१२३४५६७८९", "0123456789"))
+        raw = match.group(0)
+        if path == _THREE_JS_PATH and hashlib.sha256(raw.encode("utf-8")).hexdigest() in _THREE_JS_MATH_CONSTANT_HASHES:
+            continue
+        digits = re.sub(r"\D", "", raw).translate(str.maketrans("०१२३४५६७८९", "0123456789"))
         is_obvious_sequence = any(
             sequence in digits for sequence in ("0123456789", "1234567890", "0987654321", "9876543210")
         )
@@ -88,7 +107,7 @@ def _scan_current() -> list[tuple[str, str]]:
             continue
         relative = path.relative_to(ROOT).as_posix()
         for line_number, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
-            for label in sorted(scan_text(line)):
+            for label in sorted(scan_text(line, path=relative)):
                 findings.append((f"{relative}:{line_number}", label))
     return findings
 
@@ -119,7 +138,7 @@ def _scan_history() -> list[tuple[str, str]]:
         elif line.startswith("--- a/"):
             path = line[6:].strip()
         elif line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
-            for label in scan_text(line[1:]):
+            for label in scan_text(line[1:], path=path):
                 findings.add((f"{commit}:{path}", label))
     if process.wait():
         raise RuntimeError("Could not scan Git history; `git log --patch` failed.")

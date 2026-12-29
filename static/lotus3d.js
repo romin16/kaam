@@ -1,888 +1,340 @@
-/* Original 3D glowing lotus for Kaam (Three.js r128, vendored locally).
- * Purely presentational — textContent/Canvas only, WebGL fallback, reduced-motion aware.
- */
+/* Kaam lotus on water (Three.js r128, vendored). Original artwork, purely presentational.
+ * Two looks only: rest, and listening (tap to start, tap again to stop). */
 (() => {
-  const DEFAULT_THINKING_WORDS = [
-    "Kaam",
-    "काम",
-    "planning",
-    "सोच रहे",
-    "task",
-    "वेळ",
-    "time",
-    "reminder",
-    "लक्ष्य",
-    "focus",
+  const RINGS = [
+    // count, radius, length, width, restPitch, openPitch, y, base, tip
+    { n: 11, r: 0.30, len: 1.55, w: 0.66, rest: 1.22, open: 1.70, y: 0.00, base: "#f7c9dc", tip: "#c22a72" },
+    { n: 10, r: 0.27, len: 1.50, w: 0.64, rest: 0.92, open: 1.38, y: 0.04, base: "#ffe3ec", tip: "#d83a82" },
+    { n: 9,  r: 0.24, len: 1.36, w: 0.56, rest: 0.62, open: 1.04, y: 0.08, base: "#fff0ea", tip: "#e85595" },
+    { n: 8,  r: 0.21, len: 1.14, w: 0.46, rest: 0.36, open: 0.70, y: 0.12, base: "#fff5e4", tip: "#f477ad" },
   ];
 
-  function createGlowTexture(stops, size) {
+  function petalGeometry(len, wid) {
+    const su = 14, sv = 22, pos = [], uv = [], idx = [];
+    for (let j = 0; j <= sv; j++) {
+      const v = j / sv;
+      const half = wid * 0.5 * Math.pow(Math.sin(Math.PI * Math.min(0.999, 0.06 + 0.94 * Math.pow(v, 0.9))), 0.75);
+      for (let i = 0; i <= su; i++) {
+        const s = (i / su) * 2 - 1;
+        const cup = -0.20 * wid * s * s * (1 - v * 0.5);
+        const belly = 0.16 * len * Math.sin(Math.PI * v * 0.85) - 0.07 * len * Math.pow(v, 4);
+        pos.push(s * half, v * len, belly + cup);
+        uv.push(i / su, v);
+      }
+    }
+    for (let j = 0; j < sv; j++) for (let i = 0; i < su; i++) {
+      const a = j * (su + 1) + i, b = a + 1, c = a + su + 1, d = c + 1;
+      idx.push(a, b, c, b, d, c);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  }
+
+  const PETAL_VS = `
+    uniform float uTime, uPhase, uWave;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vView;
+    void main() {
+      vUv = uv;
+      vec3 p = position;
+      float t = uv.y * uv.y;
+      p.z += sin(uTime * 3.2 + uPhase - uv.y * 3.0) * uWave * t;
+      p.x += sin(uTime * 2.1 + uPhase * 1.7) * uWave * 0.5 * t;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      vN = normalize(normalMatrix * normal);
+      vView = -mv.xyz;
+      gl_Position = projectionMatrix * mv;
+    }`;
+  const PETAL_FS = `
+    uniform vec3 uBase, uTip; uniform float uFade, uGlow;
+    varying vec2 vUv; varying vec3 vN; varying vec3 vView;
+    void main() {
+      vec3 n = normalize(vN) * (gl_FrontFacing ? 1.0 : -1.0);
+      vec3 v = normalize(vView);
+      float s = vUv.x * 2.0 - 1.0;
+      vec3 col = mix(uBase, uTip, smoothstep(0.30, 1.0, vUv.y + 0.14 * abs(s)));
+      float veins = pow(0.5 + 0.5 * cos(s * (26.0 - vUv.y * 6.0)), 6.0);
+      col = mix(col, uTip * 0.82, veins * 0.22 * smoothstep(0.1, 0.75, vUv.y));
+      col = mix(col, vec3(1.0, 0.78, 0.36), (1.0 - smoothstep(0.0, 0.26, vUv.y)) * 0.7);
+      vec3 key = normalize(vec3(-0.4, 0.75, 0.55));
+      float diff = dot(n, key) * 0.5 + 0.5;
+      float back = pow(max(dot(-n, key), 0.0), 1.5);
+      float rim = pow(1.0 - abs(dot(n, v)), 2.4);
+      float spec = pow(max(dot(reflect(-key, n), v), 0.0), 26.0);
+      col *= 0.34 + 0.76 * diff;
+      col *= mix(0.62, 1.0, smoothstep(0.0, 0.5, vUv.y));
+      col += uTip * back * 0.30 + vec3(1.0, 0.72, 0.87) * rim * 0.42 + vec3(1.0) * spec * 0.22;
+      col *= uGlow;
+      gl_FragColor = vec4(col, uFade);
+    }`;
+
+  function glowTexture(rgb) {
     const c = document.createElement("canvas");
-    c.width = size;
-    c.height = size;
-    const ctx = c.getContext("2d");
-    const r = size / 2;
-    const grad = ctx.createRadialGradient(r, r, 0, r, r, r);
-    for (const [offset, color] of stops) {
-      grad.addColorStop(offset, color);
-    }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
-    const tex = new THREE.CanvasTexture(c);
-    tex.needsUpdate = true;
-    return tex;
+    c.width = c.height = 128;
+    const x = c.getContext("2d");
+    const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, `rgba(${rgb},1)`);
+    g.addColorStop(0.4, `rgba(${rgb},0.3)`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    x.fillStyle = g;
+    x.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
   }
 
-  function createPetalGeometry(length, width, camber, arch, segU, segV) {
-    const positions = [];
-    const uvs = [];
-    const indices = [];
-
-    for (let iv = 0; iv <= segV; iv++) {
-      const v = iv / segV;
-      // Pointed lotus profile: narrow base, lush belly, tapered pointed tip.
-      const envelope = Math.pow(Math.sin(Math.PI * Math.pow(v, 0.88)), 0.72);
-      const tipPinch = 1.0 - 0.14 * Math.pow(v, 3.0);
-      const halfW = width * 0.5 * envelope * tipPinch;
-      // Gentle longitudinal S-arch for organic silhouette from bud to droop.
-      const y = v * length;
-      const zArch = Math.sin(v * Math.PI) * arch - Math.pow(v, 2.4) * arch * 0.38;
-
-      for (let iu = 0; iu <= segU; iu++) {
-        const u = iu / segU;
-        const s = u * 2.0 - 1.0; // -1..1
-        const x = s * halfW;
-        // Concave cupping across width; deeper near belly, softer near tip.
-        const cup = (1.0 - Math.pow(v, 2.2) * 0.65) * camber * s * s;
-        const z = zArch - cup;
-        positions.push(x, y, z);
-        uvs.push(u, v);
+  function buildFlower(geos, fade) {
+    const group = new THREE.Group();
+    const petals = [];
+    const transparent = fade < 1;
+    RINGS.forEach((ring, r) => {
+      for (let i = 0; i < ring.n; i++) {
+        const holder = new THREE.Group();
+        holder.rotation.y = (i / ring.n) * Math.PI * 2 + r * 0.33;
+        const pivot = new THREE.Group();
+        pivot.position.set(0, ring.y, ring.r);
+        const mat = new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: { value: 0 }, uPhase: { value: i * 1.9 + r * 1.3 }, uWave: { value: 0.015 },
+            uBase: { value: new THREE.Color(ring.base) }, uTip: { value: new THREE.Color(ring.tip) },
+            uFade: { value: fade }, uGlow: { value: 1 },
+          },
+          vertexShader: PETAL_VS, fragmentShader: PETAL_FS,
+          side: THREE.DoubleSide, transparent, depthWrite: !transparent,
+        });
+        pivot.add(new THREE.Mesh(geos[r], mat));
+        holder.add(pivot);
+        group.add(holder);
+        petals.push({ pivot, mat, ring, phase: i * 1.9 + r * 1.3, jitter: ((i * 37 + r * 11) % 7 - 3) * 0.022 });
       }
-    }
-
-    const row = segU + 1;
-    for (let iv = 0; iv < segV; iv++) {
-      for (let iu = 0; iu < segU; iu++) {
-        const a = iv * row + iu;
-        const b = a + 1;
-        const c = a + row;
-        const d = c + 1;
-        indices.push(a, b, d, a, d, c);
-      }
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
-    return geo;
-  }
-
-  function createPetalMaterial(baseHex, tipHex, alphaBase) {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uBaseColor: { value: new THREE.Color(baseHex) },
-        uTipColor: { value: new THREE.Color(tipHex) },
-        uCoreTint: { value: new THREE.Color("#E8A13A") },
-        uGlow: { value: 0.78 },
-        uOpacity: { value: alphaBase },
-        uCoreGlow: { value: 0.35 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vNormalV;
-        varying vec3 vViewPos;
-        void main() {
-          vUv = uv;
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vViewPos = -mvPos.xyz;
-          vNormalV = normalize(normalMatrix * normal);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uBaseColor;
-        uniform vec3 uTipColor;
-        uniform vec3 uCoreTint;
-        uniform float uGlow;
-        uniform float uOpacity;
-        uniform float uCoreGlow;
-        varying vec2 vUv;
-        varying vec3 vNormalV;
-        varying vec3 vViewPos;
-        void main() {
-          float v = vUv.y;
-          float u = abs(vUv.x * 2.0 - 1.0);
-
-          // Rich lotus gradient: deep rose #B8336A base -> luminous #FF8FC7 body -> bright pink rim.
-          vec3 col = mix(uBaseColor, uTipColor, smoothstep(0.08, 0.90, v));
-          // Subtle warm marigold bounce light nestled inside the petal base.
-          float baseWarm = (1.0 - smoothstep(0.0, 0.48, v)) * (1.0 - u * 0.5) * uCoreGlow;
-          col = mix(col, uCoreTint, clamp(baseWarm, 0.0, 0.85));
-
-          // Crisp translucent holographic vein & cross-lattice grid (like reference video).
-          float veinX = abs(fract(vUv.x * 6.0) - 0.5);
-          float veinY = abs(fract(vUv.y * 8.0) - 0.5);
-          float gridLine = (1.0 - smoothstep(0.015, 0.065, veinX)) * 0.65
-                         + (1.0 - smoothstep(0.015, 0.06, veinY)) * 0.36;
-          float centerRib = 1.0 - smoothstep(0.0, 0.065, u);
-
-          // Luminous pink rim edge + Fresnel translucency glow (no blown-out white center).
-          float edge = smoothstep(0.76, 0.99, u) * 0.9 + smoothstep(0.86, 1.0, v) * 0.85;
-          vec3 viewDir = normalize(vViewPos);
-          float fresnel = pow(1.0 - abs(dot(normalize(vNormalV), viewDir)), 1.9);
-
-          col += vec3(1.0, 0.56, 0.80) * (edge * 0.55 + gridLine * 0.34 + centerRib * 0.16 + fresnel * 0.25);
-          col += vec3(1.0, 0.88, 0.95) * (edge * 0.18 + gridLine * 0.09);
-
-          // Balanced translucency so overlapping additive petals stay richly pink, never pure white.
-          float alpha = uOpacity * smoothstep(0.0, 0.12, v) * (0.28 + fresnel * 0.34 + edge * 0.58 + gridLine * 0.48);
-          alpha *= uGlow;
-          gl_FragColor = vec4(col * uGlow, clamp(alpha, 0.0, 0.62));
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
     });
-  }
 
-  function createStemMaterial() {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color("#5FD39A") },
-        uGlow: { value: 1.0 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uGlow;
-        varying vec2 vUv;
-        void main() {
-          float fade = smoothstep(0.0, 0.28, vUv.x);
-          float rib = (1.0 - smoothstep(0.02, 0.14, abs(fract(vUv.y * 5.0) - 0.5))) * 0.45;
-          float ring = (1.0 - smoothstep(0.02, 0.11, abs(fract(vUv.x * 16.0) - 0.5))) * 0.2;
-          vec3 col = uColor * (0.85 + rib + ring) + vec3(0.45, 0.98, 0.72) * (rib * 0.5);
-          float alpha = fade * (0.48 + rib * 0.4 + ring * 0.25) * uGlow;
-          gl_FragColor = vec4(col * uGlow, clamp(alpha, 0.0, 0.85));
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-  }
-
-  function createLeafMaterial() {
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color("#5FD39A") },
-        uGlow: { value: 1.0 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uGlow;
-        varying vec2 vUv;
-        void main() {
-          float u = abs(vUv.x * 2.0 - 1.0);
-          float v = vUv.y;
-          float veinX = (1.0 - smoothstep(0.02, 0.1, abs(fract(vUv.x * 5.0) - 0.5))) * 0.45;
-          float veinY = (1.0 - smoothstep(0.02, 0.1, abs(fract(vUv.y * 7.0) - 0.5))) * 0.3;
-          float edge = smoothstep(0.7, 0.98, u);
-          vec3 col = uColor * (0.82 + veinX + veinY + edge * 0.65);
-          float alpha = smoothstep(0.0, 0.15, v) * (0.34 + veinX * 0.45 + veinY * 0.3 + edge * 0.45) * uGlow;
-          gl_FragColor = vec4(col * uGlow, clamp(alpha, 0.0, 0.82));
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-  }
-
-  function createWordTexture(word, tintHex) {
-    const c = document.createElement("canvas");
-    const fontSize = 38;
-    const font = `600 ${fontSize}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-    const ctx = c.getContext("2d");
-    ctx.font = font;
-    const measured = Math.ceil(ctx.measureText(word).width);
-    c.width = Math.min(512, Math.max(96, measured + 36));
-    c.height = 68;
-    ctx.font = font;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.shadowColor = tintHex;
-    ctx.shadowBlur = 14;
-    ctx.fillStyle = "#FFEAF5";
-    ctx.fillText(word, c.width / 2, c.height / 2 + 1);
-    const tex = new THREE.CanvasTexture(c);
-    tex.needsUpdate = true;
-    return { tex, aspect: c.width / c.height };
-  }
-
-  function parseWords(input) {
-    let raw = [];
-    if (Array.isArray(input)) {
-      raw = input;
-    } else if (typeof input === "string" && input.trim()) {
-      raw = input.trim().split(/[\s,।.!?;:"'()\[\]{}]+/);
+    // Seed pod and golden stamens.
+    const podMat = new THREE.MeshBasicMaterial({ color: 0xe8b23a, transparent, opacity: fade });
+    const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.14, 0.30, 28), podMat);
+    pod.position.y = 0.27;
+    group.add(pod);
+    const seedMat = new THREE.MeshBasicMaterial({ color: 0x8a6a14, transparent, opacity: fade });
+    const seedGeo = new THREE.SphereGeometry(0.028, 8, 6);
+    for (let i = 0; i < 14; i++) {
+      const a = i * 2.399, rr = 0.052 * Math.sqrt(i + 0.3);
+      const seed = new THREE.Mesh(seedGeo, seedMat);
+      seed.position.set(Math.cos(a) * rr, 0.425, Math.sin(a) * rr);
+      group.add(seed);
     }
-    const clean = raw
-      .map((w) => String(w || "").trim().slice(0, 18))
-      .filter((w) => w.length >= 2);
-    if (!clean.length) return DEFAULT_THINKING_WORDS.slice();
-    // Deduplicate while preserving order.
-    const seen = new Set();
-    const out = [];
-    for (const w of clean) {
-      const k = w.toLowerCase();
-      if (!seen.has(k)) {
-        seen.add(k);
-        out.push(w);
-      }
-      if (out.length >= 16) break;
+    const filMat = new THREE.LineBasicMaterial({ color: 0xffd873, transparent: true, opacity: 0.85 * fade });
+    const tipMat = new THREE.MeshBasicMaterial({ color: 0xffe9a0, transparent, opacity: fade });
+    const tipGeo = new THREE.SphereGeometry(0.024, 8, 6);
+    for (let i = 0; i < 54; i++) {
+      const a = (i / 54) * Math.PI * 2, out = 0.36 + (i % 3) * 0.04, h = 0.46 + (i % 4) * 0.035;
+      const end = new THREE.Vector3(Math.cos(a) * out, h, Math.sin(a) * out);
+      const curve = new THREE.QuadraticBezierCurve3(
+        new THREE.Vector3(Math.cos(a) * 0.17, 0.14, Math.sin(a) * 0.17),
+        new THREE.Vector3(Math.cos(a) * (out + 0.05), 0.24, Math.sin(a) * (out + 0.05)), end);
+      group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(8)), filMat));
+      const tip = new THREE.Mesh(tipGeo, tipMat);
+      tip.position.copy(end);
+      group.add(tip);
     }
-    return out;
+    return { group, petals };
   }
 
-  function createFallbackHandle(container, canvas, fallbackSvg) {
-    if (canvas) canvas.classList.add("hidden");
-    if (fallbackSvg) fallbackSvg.classList.remove("hidden");
-    if (container) container.classList.add("lotus-no-webgl");
-    return {
-      isWebGL: false,
-      setState() {},
-      setLevel() {},
-      setWords() {},
-      dispose() {},
-    };
+  function lilyPad(radius, notch) {
+    const geo = new THREE.CircleGeometry(radius, 56, notch, Math.PI * 2 - 0.42);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uR: { value: radius } },
+      vertexShader: `uniform float uR; varying vec2 vP;
+        void main() { vP = position.xy / uR; vec3 p = position;
+          p.z += pow(length(vP), 6.0) * 0.07 + sin(atan(vP.y, vP.x) * 7.0) * 0.02 * length(vP);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+      fragmentShader: `varying vec2 vP;
+        void main() { float d = length(vP), a = atan(vP.y, vP.x);
+          vec3 col = mix(vec3(0.13,0.40,0.27), vec3(0.025,0.13,0.10), d);
+          float vein = pow(0.5 + 0.5 * cos(a * 17.0), 24.0) * smoothstep(0.05, 0.3, d);
+          col += vec3(0.10,0.26,0.17) * vein * (1.0 - d * 0.6);
+          col += vec3(0.18,0.42,0.30) * smoothstep(0.93, 1.0, d);
+          gl_FragColor = vec4(col, 0.96); }`,
+      side: THREE.DoubleSide, transparent: true,
+    });
+    const m = new THREE.Mesh(geo, mat);
+    m.rotation.x = -Math.PI / 2;
+    return m;
   }
 
   function create({ container, canvas, fallbackSvg }) {
-    if (!container || !canvas || typeof THREE === "undefined") {
-      return createFallbackHandle(container, canvas, fallbackSvg);
-    }
-
+    const fallback = () => {
+      if (canvas) canvas.classList.add("hidden");
+      if (fallbackSvg) fallbackSvg.classList.remove("hidden");
+      if (container) container.classList.add("lotus-no-webgl");
+      return { isWebGL: false, setState() {}, setLevel() {}, setWords() {}, dispose() {} };
+    };
+    if (!container || !canvas || typeof THREE === "undefined") return fallback();
     let renderer;
     try {
-      renderer = new THREE.WebGLRenderer({
-        canvas,
-        antialias: true,
-        alpha: true,
-        powerPreference: "high-performance",
-      });
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     } catch (_) {
-      return createFallbackHandle(container, canvas, fallbackSvg);
+      return fallback();
     }
-
-    // Hide static SVG now that WebGL initialized cleanly.
     if (fallbackSvg) fallbackSvg.classList.add("hidden");
     canvas.classList.remove("hidden");
     container.classList.add("lotus-webgl-active");
-
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     renderer.setClearColor(0x000000, 0);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 40);
-    camera.position.set(0, 0.72, 6.4);
-    camera.lookAt(0, -0.05, 0);
+    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 60);
+    camera.position.set(0, 3.5, 7.6);
+    camera.lookAt(0, -0.45, 0);
 
-    const rootGroup = new THREE.Group();
-    rootGroup.position.set(0, -0.1, 0);
-    scene.add(rootGroup);
+    const geos = RINGS.map((r) => petalGeometry(r.len, r.w));
+    const WATER_Y = -0.78;
+    const bloom = buildFlower(geos, 1);
+    scene.add(bloom.group);
+    const mirror = buildFlower(geos, 0.11);
+    mirror.group.scale.y = -1;
+    scene.add(mirror.group);
 
-    // Ambient luminous pink halo sprite behind the bloom (soft zero-edge falloff).
-    const haloTex = createGlowTexture(
-      [
-        [0.0, "rgba(255, 143, 199, 0.34)"],
-        [0.26, "rgba(184, 51, 106, 0.20)"],
-        [0.54, "rgba(184, 51, 106, 0.06)"],
-        [0.78, "rgba(7, 6, 10, 0.0)"],
-        [1.0, "rgba(7, 6, 10, 0.0)"],
-      ],
-      256
-    );
-    const haloMat = new THREE.SpriteMaterial({
-      map: haloTex,
+    const stem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.075, 0.095, 0.9, 16),
+      new THREE.MeshBasicMaterial({ color: 0x2f8a58 }));
+    stem.position.y = WATER_Y + 0.42;
+    scene.add(stem);
+
+    const pads = [lilyPad(1.15, 0.5), lilyPad(0.72, 3.6), lilyPad(0.5, 2.0)];
+    pads[0].position.set(-1.55, WATER_Y + 0.02, 0.35);
+    pads[1].position.set(1.75, WATER_Y + 0.02, -0.35);
+    pads[2].position.set(1.15, WATER_Y + 0.02, 1.35);
+    pads.forEach((p) => scene.add(p));
+
+    // Water: soft pink reflection plus ripples that grow with the voice.
+    const water = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, 12),
+      new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 }, uVoice: { value: 0 } },
+        vertexShader: `varying vec2 vP; void main() { vP = position.xy;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `uniform float uTime, uVoice; varying vec2 vP;
+          void main() { float d = length(vP);
+            float wave = sin(d * 9.0 - uTime * (1.4 + uVoice * 2.6));
+            float ring = pow(max(wave, 0.0), 14.0) * (0.10 + uVoice * 0.55);
+            float fall = 1.0 - smoothstep(0.8, 3.6, d);
+            vec3 col = vec3(0.72,0.20,0.42) * exp(-d * d * 0.45) * (0.34 + uVoice * 0.3)
+                     + vec3(1.0,0.56,0.78) * ring;
+            gl_FragColor = vec4(col, clamp((0.22 * exp(-d * 0.7) + ring) * fall, 0.0, 0.8)); }`,
+        transparent: true, depthWrite: false,
+      }));
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = WATER_Y;
+    water.renderOrder = 1;
+    scene.add(water);
+
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture("255,120,185"), transparent: true, depthWrite: false,
+      depthTest: false, blending: THREE.AdditiveBlending, opacity: 0.16,
+    }));
+    halo.position.set(0, 0.45, -1);
+    halo.renderOrder = -1;
+    scene.add(halo);
+
+    // Water droplets resting on the pads.
+    const dropMat = new THREE.ShaderMaterial({
+      vertexShader: `varying vec3 vN; varying vec3 vV; void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal);
+        vV = -mv.xyz; gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `varying vec3 vN; varying vec3 vV; void main() {
+        vec3 n = normalize(vN), v = normalize(vV), l = normalize(vec3(-0.4,0.75,0.55));
+        float rim = pow(1.0 - abs(dot(n, v)), 1.6);
+        float spec = pow(max(dot(reflect(-l, n), v), 0.0), 40.0);
+        gl_FragColor = vec4(vec3(0.75,0.92,1.0) * (0.35 + rim) + spec, 0.18 + rim * 0.6 + spec); }`,
       transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.42,
     });
-    const haloSprite = new THREE.Sprite(haloMat);
-    haloSprite.position.set(0, 0.35, -1.25);
-    haloSprite.scale.set(4.5, 4.5, 1);
-    rootGroup.add(haloSprite);
-
-    // Slender stem (#5FD39A) + 2 glowing translucent leaves.
-    const stemCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, -2.35, 0.06),
-      new THREE.Vector3(-0.08, -1.5, -0.03),
-      new THREE.Vector3(0.05, -0.65, 0.02),
-      new THREE.Vector3(0, 0.02, 0),
-    ]);
-    const stemGeo = new THREE.TubeGeometry(stemCurve, 22, 0.044, 7, false);
-    const stemMat = createStemMaterial();
-    const stemMesh = new THREE.Mesh(stemGeo, stemMat);
-    rootGroup.add(stemMesh);
-
-    const leafGeo = createPetalGeometry(0.95, 0.44, 0.07, 0.14, 5, 7);
-    const leafMat = createLeafMaterial();
-    const leftLeaf = new THREE.Mesh(leafGeo, leafMat);
-    leftLeaf.position.set(-0.03, -1.28, 0.0);
-    leftLeaf.rotation.set(0.18, 0.25, 1.05);
-    rootGroup.add(leftLeaf);
-
-    const rightLeaf = new THREE.Mesh(leafGeo, leafMat);
-    rightLeaf.position.set(0.03, -1.52, -0.02);
-    rightLeaf.rotation.set(0.15, -0.25, -1.08);
-    rightLeaf.scale.set(0.86, 0.86, 0.86);
-    rootGroup.add(rightLeaf);
-
-    // Flower head pivot centered at top of stem.
-    const flowerGroup = new THREE.Group();
-    flowerGroup.position.set(0, 0.05, 0);
-    rootGroup.add(flowerGroup);
-
-    // Marigold glowing core (#E8A13A) + golden receptacle & stamens.
-    const coreGlowTex = createGlowTexture(
-      [
-        [0.0, "rgba(255, 232, 140, 1.0)"],
-        [0.32, "rgba(232, 161, 58, 0.96)"],
-        [0.62, "rgba(232, 161, 58, 0.30)"],
-        [1.0, "rgba(232, 161, 58, 0.0)"],
-      ],
-      128
-    );
-    const coreMat = new THREE.SpriteMaterial({
-      map: coreGlowTex,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.95,
-    });
-    const coreSprite = new THREE.Sprite(coreMat);
-    coreSprite.position.set(0, 0.36, 0);
-    coreSprite.scale.set(1.25, 1.25, 1);
-    flowerGroup.add(coreSprite);
-
-    const podGeo = new THREE.SphereGeometry(0.22, 14, 10);
-    podGeo.scale(1.0, 0.65, 1.0);
-    const podMat = new THREE.MeshBasicMaterial({
-      color: 0xe8a13a,
-      transparent: true,
-      opacity: 0.88,
-    });
-    const podMesh = new THREE.Mesh(podGeo, podMat);
-    podMesh.position.set(0, 0.24, 0);
-    flowerGroup.add(podMesh);
-
-    const stamenCount = 26;
-    const stamenPos = new Float32Array(stamenCount * 3);
-    const stamenBase = [];
-    for (let i = 0; i < stamenCount; i++) {
-      const ring = i < 10 ? 0.16 : 0.27;
-      const angle = (i / (i < 10 ? 10 : 16)) * Math.PI * 2 + (i < 10 ? 0 : 0.22);
-      const h = i < 10 ? 0.42 : 0.34 + (i % 3) * 0.05;
-      stamenBase.push({ ring, angle, h });
-      stamenPos[i * 3] = Math.cos(angle) * ring;
-      stamenPos[i * 3 + 1] = h;
-      stamenPos[i * 3 + 2] = Math.sin(angle) * ring;
-    }
-    const stamenGeo = new THREE.BufferGeometry();
-    stamenGeo.setAttribute("position", new THREE.BufferAttribute(stamenPos, 3));
-    const stamenPointsMat = new THREE.PointsMaterial({
-      color: 0xffd77a,
-      size: 0.16,
-      map: coreGlowTex,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.95,
-    });
-    const stamenPoints = new THREE.Points(stamenGeo, stamenPointsMat);
-    flowerGroup.add(stamenPoints);
-
-    // 4 concentric rings of pointed translucent veined lotus petals (36 total).
-    // Low balanced per-petal opacity keeps additive overlapping petals richly pink (not blown-out white).
-    const ringConfigs = [
-      { count: 6, radius: 0.14, length: 1.05, width: 0.56, camber: 0.15, arch: 0.20, offset: 0.0, base: "#B8336A", tip: "#FF8FC7", alpha: 0.28 },
-      { count: 8, radius: 0.20, length: 1.24, width: 0.65, camber: 0.16, arch: 0.22, offset: Math.PI / 8, base: "#9E2558", tip: "#FF8FC7", alpha: 0.25 },
-      { count: 10, radius: 0.25, length: 1.40, width: 0.72, camber: 0.15, arch: 0.20, offset: 0.12, base: "#8F1E4E", tip: "#FF8FC7", alpha: 0.22 },
-      { count: 12, radius: 0.30, length: 1.54, width: 0.76, camber: 0.14, arch: 0.18, offset: Math.PI / 12, base: "#7B1742", tip: "#FF8FC7", alpha: 0.19 },
-    ];
-
-    const petals = [];
-    const petalMaterials = [];
-    const petalGeos = [];
-    for (let r = 0; r < ringConfigs.length; r++) {
-      const cfg = ringConfigs[r];
-      const geo = createPetalGeometry(cfg.length, cfg.width, cfg.camber, cfg.arch, 6, 8);
-      const mat = createPetalMaterial(cfg.base, cfg.tip, cfg.alpha);
-      petalGeos.push(geo);
-      petalMaterials.push(mat);
-
-      for (let i = 0; i < cfg.count; i++) {
-        const yaw = (i / cfg.count) * Math.PI * 2 + cfg.offset;
-        const holder = new THREE.Group();
-        holder.rotation.y = yaw;
-        holder.position.set(0, r * -0.025, 0);
-
-        const pivot = new THREE.Group();
-        pivot.position.set(0, 0, cfg.radius);
-        holder.add(pivot);
-
-        const mesh = new THREE.Mesh(geo, mat);
-        pivot.add(mesh);
-        flowerGroup.add(holder);
-
-        petals.push({
-          ring: r,
-          pivot,
-          phase: yaw * 1.3 + r * 0.85 + i * 0.47,
-          waveSpeed: 2.3 + (i % 4) * 0.35 + r * 0.2,
-          baseRadius: cfg.radius,
-          currentPitch: 0.38 + r * 0.11,
-          currentRoll: 0,
-        });
-      }
-    }
-
-    // Floating stardust / pollen specks.
-    const speckCount = 105;
-    const speckPos = new Float32Array(speckCount * 3);
-    const speckCol = new Float32Array(speckCount * 3);
-    const speckMeta = [];
-    const palette = [
-      new THREE.Color("#FF8FC7"),
-      new THREE.Color("#FFE3F2"),
-      new THREE.Color("#E8A13A"),
-      new THREE.Color("#5FD39A"),
-    ];
-    for (let i = 0; i < speckCount; i++) {
-      const angle = Math.random() * Math.PI * 2;
-      const radius = 0.9 + Math.random() * 2.55;
-      const y = -1.7 + Math.random() * 3.7;
-      speckPos[i * 3] = Math.cos(angle) * radius;
-      speckPos[i * 3 + 1] = y;
-      speckPos[i * 3 + 2] = Math.sin(angle) * radius * 0.8;
-      speckMeta.push({
-        angle,
-        radius,
-        y,
-        speed: 0.08 + Math.random() * 0.22,
-        drift: 0.06 + Math.random() * 0.18,
-        phase: Math.random() * Math.PI * 2,
+    const dropGeo = new THREE.SphereGeometry(1, 16, 12);
+    [[-1.95, 0.55, 0.085], [-1.6, 0.85, 0.045], [-2.2, 0.15, 0.035], [1.9, -0.25, 0.06], [1.2, 1.4, 0.04]]
+      .forEach(([x, z, s]) => {
+        const d = new THREE.Mesh(dropGeo, dropMat);
+        d.position.set(x, WATER_Y + 0.02 + s * 0.6, z);
+        d.scale.set(s, s * 0.7, s);
+        d.renderOrder = 2;
+        scene.add(d);
       });
-      const c = palette[i % palette.length];
-      speckCol[i * 3] = c.r;
-      speckCol[i * 3 + 1] = c.g;
-      speckCol[i * 3 + 2] = c.b;
-    }
-    const speckGeo = new THREE.BufferGeometry();
-    speckGeo.setAttribute("position", new THREE.BufferAttribute(speckPos, 3));
-    speckGeo.setAttribute("color", new THREE.BufferAttribute(speckCol, 3));
-    const speckTex = createGlowTexture(
-      [
-        [0.0, "rgba(255,255,255,1.0)"],
-        [0.35, "rgba(255,255,255,0.55)"],
-        [1.0, "rgba(255,255,255,0.0)"],
-      ],
-      64
-    );
-    const speckMat = new THREE.PointsMaterial({
-      size: 0.11,
-      map: speckTex,
-      vertexColors: true,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.72,
-    });
-    const specks = new THREE.Points(speckGeo, speckMat);
-    rootGroup.add(specks);
 
-    // Swirling transcript words (visible during `thinking` state).
-    const wordsGroup = new THREE.Group();
-    rootGroup.add(wordsGroup);
-    let wordSprites = [];
-    let currentWordsKey = "";
+    const motes = new THREE.BufferGeometry();
+    const mp = [];
+    for (let i = 0; i < 70; i++) mp.push((Math.random() - 0.5) * 7, Math.random() * 3 - 0.5, (Math.random() - 0.5) * 3 - 0.5);
+    motes.setAttribute("position", new THREE.Float32BufferAttribute(mp, 3));
+    const dust = new THREE.Points(motes, new THREE.PointsMaterial({
+      size: 0.055, map: glowTexture("255,190,222"), transparent: true,
+      depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.8,
+    }));
+    scene.add(dust);
 
-    function rebuildWordSprites(wordsInput) {
-      const list = parseWords(wordsInput);
-      const nextKey = list.join("|");
-      if (nextKey === currentWordsKey && wordSprites.length) return;
-      currentWordsKey = nextKey;
+    const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let listening = false, open = 0, voice = 0, target = 0, time = 0;
+    let last = performance.now(), raf = null, disposed = false;
 
-      for (const item of wordSprites) {
-        wordsGroup.remove(item.sprite);
-        item.mat.dispose();
-        item.tex.dispose();
-      }
-      wordSprites = [];
-
-      const count = Math.min(18, Math.max(list.length, 10));
-      const tints = ["#FF8FC7", "#B8336A", "#E8A13A", "#FFFFFF"];
-      for (let i = 0; i < count; i++) {
-        const word = list[i % list.length];
-        const tint = tints[i % tints.length];
-        const { tex, aspect } = createWordTexture(word, tint);
-        const mat = new THREE.SpriteMaterial({
-          map: tex,
-          transparent: true,
-          depthWrite: false,
-          blending: THREE.AdditiveBlending,
-          opacity: 0,
+    function pose(dt) {
+      open += ((listening ? 1 : 0) - open) * (still ? 1 : 1 - Math.exp(-2.6 * dt));
+      voice += ((listening ? target : 0) - voice) * (1 - Math.exp(-10 * dt));
+      const breathe = still ? 0 : Math.sin(time * 0.9) * 0.025;
+      [bloom, mirror].forEach((f, k) => {
+        f.petals.forEach((p) => {
+          const { rest, open: wide } = p.ring;
+          const sway = still ? 0 : Math.sin(time * 2.4 + p.phase) * open * (0.045 + voice * 0.12);
+          p.pivot.rotation.x = rest + (wide - rest) * open + p.jitter + breathe + sway;
+          p.pivot.rotation.z = still ? 0 : Math.sin(time * 1.6 + p.phase) * 0.012 * (1 + open * 3);
+          p.mat.uniforms.uTime.value = time;
+          p.mat.uniforms.uWave.value = still ? 0 : 0.012 + open * (0.06 + voice * 0.12);
+          p.mat.uniforms.uGlow.value = 0.95 + voice * 0.07;
         });
-        const sprite = new THREE.Sprite(mat);
-        const h = 0.28 + (i % 3) * 0.05;
-        sprite.scale.set(h * aspect, h, 1);
-        wordsGroup.add(sprite);
-        wordSprites.push({
-          sprite,
-          mat,
-          tex,
-          angle: (i / count) * Math.PI * 2,
-          radius: 1.55 + (i % 4) * 0.34,
-          yBase: -0.65 + ((i * 0.53) % 2.1),
-          speed: 0.42 + (i % 3) * 0.14,
-          bobPhase: i * 1.17,
-        });
-      }
+        const lift = still ? 0 : Math.sin(time * 0.9) * 0.025 + open * 0.08;
+        f.group.position.y = k === 0 ? lift : 2 * WATER_Y - lift;
+        f.group.rotation.y = time * 0.045;
+      });
+      water.material.uniforms.uTime.value = time;
+      water.material.uniforms.uVoice.value = open * (0.45 + voice * 0.55);
+      halo.material.opacity = 0.13 + open * 0.13 + voice * 0.18;
+      halo.scale.setScalar(5.2 + open * 0.8 + voice * 1.2);
+      dust.rotation.y = Math.sin(time * 0.08) * 0.3;
+      dust.position.y = Math.sin(time * 0.35) * 0.08;
+      renderer.render(scene, camera);
     }
 
-    rebuildWordSprites(DEFAULT_THINKING_WORDS);
-
-    // State targets.
-    const STATE_POSES = {
-      idle: {
-        pitches: [0.24, 0.36, 0.50, 0.64],
-        flowerY: 0.06,
-        haloScale: 4.3,
-        haloOpacity: 0.40,
-        coreScale: 1.15,
-        glow: 0.78,
-        wordsAlpha: 0.0,
-        camZ: 6.9,
-        camY: 0.92,
-      },
-      listening: {
-        pitches: [0.50, 0.80, 1.08, 1.32],
-        flowerY: 0.12,
-        haloScale: 4.85,
-        haloOpacity: 0.56,
-        coreScale: 1.55,
-        glow: 0.94,
-        wordsAlpha: 0.0,
-        camZ: 6.75,
-        camY: 1.25,
-      },
-      thinking: {
-        // Petals fold back and hang gracefully downward around the stem (reference droop dome).
-        pitches: [2.26, 2.50, 2.72, 2.92],
-        flowerY: 0.88,
-        haloScale: 4.55,
-        haloOpacity: 0.44,
-        coreScale: 0.72,
-        glow: 0.86,
-        wordsAlpha: 1.0,
-        camZ: 7.05,
-        camY: 0.18,
-      },
-      speaking: {
-        pitches: [0.46, 0.74, 1.02, 1.24],
-        flowerY: 0.10,
-        haloScale: 4.75,
-        haloOpacity: 0.52,
-        coreScale: 1.48,
-        glow: 0.92,
-        wordsAlpha: 0.0,
-        camZ: 6.8,
-        camY: 1.22,
-      },
-    };
-
-    let state = "idle";
-    let targetLevel = 0;
-    let smoothLevel = 0;
-    let wordsAlpha = 0;
-    let haloScale = STATE_POSES.idle.haloScale;
-    let coreScale = STATE_POSES.idle.coreScale;
-    let flowerY = STATE_POSES.idle.flowerY;
-    let glowCur = STATE_POSES.idle.glow;
-    let camZ = STATE_POSES.idle.camZ;
-    let camY = STATE_POSES.idle.camY;
-
-    let rafId = null;
-    let disposed = false;
-    let lastTime = performance.now();
-    let elapsed = 0;
-    const reducedMotionQuery = window.matchMedia
-      ? window.matchMedia("(prefers-reduced-motion: reduce)")
-      : null;
-    let reducedMotion = Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+    function frame(now) {
+      if (disposed) return;
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      time += dt;
+      pose(dt);
+      raf = requestAnimationFrame(frame);
+    }
 
     function resize() {
       const rect = container.getBoundingClientRect();
-      const w = Math.max(120, Math.round(rect.width));
-      const h = Math.max(120, Math.round(rect.height));
+      const w = Math.max(92, Math.round(rect.width)), h = Math.max(92, Math.round(rect.height));
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
+      camera.fov = w / h < 1.25 ? 34 * Math.min(1.5, 1.25 / (w / h)) : 34;
       camera.updateProjectionMatrix();
-      if (reducedMotion) renderStaticPose();
+      if (still) pose(1);
     }
-
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
     if (ro) ro.observe(container);
     resize();
 
-    function applyFrame(dt, animate) {
-      const pose = STATE_POSES[state] || STATE_POSES.idle;
-      const k = animate ? 1.0 - Math.exp(-5.0 * dt) : 1.0;
-      const kLevel = animate ? 1.0 - Math.exp(-13.0 * dt) : 1.0;
-
-      smoothLevel += (targetLevel - smoothLevel) * kLevel;
-      const lv = animate ? smoothLevel : 0;
-
-      flowerY += (pose.flowerY - flowerY) * k;
-      haloScale += (pose.haloScale + lv * 1.15 - haloScale) * k;
-      coreScale += (pose.coreScale + lv * 0.72 - coreScale) * k;
-      glowCur += (pose.glow + lv * 0.34 - glowCur) * k;
-      wordsAlpha += (pose.wordsAlpha - wordsAlpha) * (animate ? 1.0 - Math.exp(-3.8 * dt) : 1.0);
-      camZ += (pose.camZ - camZ) * k;
-      camY += (pose.camY - camY) * k;
-
-      camera.position.z = camZ;
-      camera.position.y = camY;
-      camera.lookAt(0, -0.05, 0);
-
-      flowerGroup.position.y = flowerY + (animate ? Math.sin(elapsed * 1.1) * 0.04 : 0);
-      rootGroup.rotation.z = animate ? Math.sin(elapsed * 0.55) * 0.025 : 0;
-      if (animate) {
-        const spinRate = state === "thinking" ? 0.24 : state === "listening" ? 0.16 : state === "speaking" ? 0.18 : 0.09;
-        flowerGroup.rotation.y += spinRate * dt;
-      }
-
-      haloSprite.scale.set(haloScale, haloScale, 1);
-      haloMat.opacity = Math.min(1.0, pose.haloOpacity + lv * 0.22);
-      coreSprite.scale.set(coreScale, coreScale, 1);
-      coreMat.opacity = state === "thinking" ? 0.28 : Math.min(1.0, 0.86 + lv * 0.35);
-
-      const coreGlowStrength = state === "thinking" ? 0.08 : 0.36 + lv * 0.42;
-      podMat.opacity = state === "thinking" ? 0.22 : 0.9;
-      for (const m of petalMaterials) {
-        m.uniforms.uGlow.value = glowCur;
-        m.uniforms.uCoreGlow.value = coreGlowStrength;
-      }
-      stemMat.uniforms.uGlow.value = state === "thinking" ? 1.08 : 0.92 + lv * 0.18;
-      leafMat.uniforms.uGlow.value = state === "thinking" ? 1.05 : 0.88 + lv * 0.16;
-
-      // Update each petal's pitch & individual wave phase.
-      for (const p of petals) {
-        let targetPitch = pose.pitches[p.ring];
-        let targetRoll = 0;
-
-        if (animate) {
-          if (state === "idle") {
-            targetPitch += Math.sin(elapsed * 1.15 + p.ring * 0.35) * 0.035;
-            targetRoll = Math.sin(elapsed * 0.9 + p.phase) * 0.015;
-          } else if (state === "listening") {
-            const ringGain = 0.16 + p.ring * 0.08;
-            targetPitch += lv * ringGain;
-            targetPitch += Math.sin(elapsed * (p.waveSpeed + lv * 4.2) + p.phase) * (0.05 + lv * 0.19);
-            targetRoll = Math.cos(elapsed * 2.1 + p.phase) * (0.025 + lv * 0.09);
-          } else if (state === "thinking") {
-            targetPitch += Math.sin(elapsed * 1.5 + p.phase) * 0.045;
-            targetRoll = Math.sin(elapsed * 1.1 + p.phase) * 0.02;
-          } else if (state === "speaking") {
-            const pulse = lv * (0.24 + p.ring * 0.09);
-            targetPitch += pulse + Math.sin(elapsed * 3.1 + p.phase) * (0.03 + lv * 0.11);
-            targetRoll = Math.sin(elapsed * 2.4 + p.phase) * (0.02 + lv * 0.05);
-          }
-        }
-
-        p.currentPitch += (targetPitch - p.currentPitch) * k;
-        p.currentRoll += (targetRoll - p.currentRoll) * k;
-        p.pivot.rotation.x = p.currentPitch;
-        p.pivot.rotation.z = p.currentRoll;
-      }
-
-      // Update floating stamens slightly with energy.
-      const stArr = stamenGeo.attributes.position.array;
-      for (let i = 0; i < stamenBase.length; i++) {
-        const sb = stamenBase[i];
-        const spread = state === "thinking" ? 0.65 : 1.0 + lv * 0.42;
-        const bob = animate ? Math.sin(elapsed * 2.5 + i * 0.7) * (0.015 + lv * 0.04) : 0;
-        stArr[i * 3] = Math.cos(sb.angle) * sb.ring * spread;
-        stArr[i * 3 + 1] = sb.h + bob + (state === "thinking" ? -0.15 : 0);
-        stArr[i * 3 + 2] = Math.sin(sb.angle) * sb.ring * spread;
-      }
-      stamenGeo.attributes.position.needsUpdate = true;
-
-      // Update drifting specks.
-      if (animate) {
-        const spArr = speckGeo.attributes.position.array;
-        const orbitBoost = state === "thinking" ? 1.8 : 1.0 + lv * 1.4;
-        for (let i = 0; i < speckMeta.length; i++) {
-          const m = speckMeta[i];
-          m.angle += m.speed * orbitBoost * dt;
-          m.y += m.drift * 0.45 * dt;
-          if (m.y > 2.2) m.y = -1.9;
-          const rNow = m.radius + Math.sin(elapsed * 0.9 + m.phase) * 0.1 + lv * 0.25;
-          spArr[i * 3] = Math.cos(m.angle) * rNow;
-          spArr[i * 3 + 1] = m.y;
-          spArr[i * 3 + 2] = Math.sin(m.angle) * rNow * 0.8;
-        }
-        speckGeo.attributes.position.needsUpdate = true;
-      }
-
-      // Update swirling transcript words in thinking state.
-      const showWords = animate && wordsAlpha > 0.01;
-      wordsGroup.visible = showWords;
-      if (showWords) {
-        for (let i = 0; i < wordSprites.length; i++) {
-          const w = wordSprites[i];
-          w.angle += w.speed * dt;
-          const x = Math.cos(w.angle) * w.radius;
-          const z = Math.sin(w.angle) * w.radius * 0.85;
-          const y = w.yBase + Math.sin(elapsed * 0.95 + w.bobPhase) * 0.18;
-          w.sprite.position.set(x, y, z);
-          // Softly dim words behind the flower for convincing 3D depth.
-          const depthFade = 0.42 + 0.58 * ((z / (w.radius * 0.85) + 1.0) * 0.5);
-          w.mat.opacity = Math.min(0.92, wordsAlpha * depthFade * 0.95);
-        }
-      }
-
-      renderer.render(scene, camera);
-    }
-
-    function renderStaticPose() {
-      applyFrame(1, false);
-    }
-
-    function loop(now) {
-      if (disposed || reducedMotion || document.hidden) {
-        rafId = null;
-        return;
-      }
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-      elapsed += dt;
-      applyFrame(dt, true);
-      rafId = requestAnimationFrame(loop);
-    }
-
-    function startLoop() {
-      if (disposed || reducedMotion || document.hidden || rafId !== null) return;
-      lastTime = performance.now();
-      rafId = requestAnimationFrame(loop);
-    }
-
-    function stopLoop() {
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    }
-
-    function onVisibility() {
-      if (document.hidden) stopLoop();
-      else if (reducedMotion) renderStaticPose();
-      else startLoop();
-    }
-
-    function onReducedMotionChange(ev) {
-      reducedMotion = Boolean(ev.matches);
-      if (reducedMotion) {
-        stopLoop();
-        renderStaticPose();
-      } else {
-        startLoop();
-      }
-    }
-
-    function onContextLost(ev) {
-      ev.preventDefault();
-      stopLoop();
-      if (canvas) canvas.classList.add("hidden");
-      if (fallbackSvg) fallbackSvg.classList.remove("hidden");
-      container.classList.remove("lotus-webgl-active");
-      container.classList.add("lotus-no-webgl");
-    }
-
+    function start() { if (!raf && !still && !disposed) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+    function stop() { if (raf) cancelAnimationFrame(raf); raf = null; }
+    const onVisibility = () => (document.hidden ? stop() : start());
     document.addEventListener("visibilitychange", onVisibility);
-    canvas.addEventListener("webglcontextlost", onContextLost, false);
-    if (reducedMotionQuery && typeof reducedMotionQuery.addEventListener === "function") {
-      reducedMotionQuery.addEventListener("change", onReducedMotionChange);
-    }
-
-    if (reducedMotion) renderStaticPose();
-    else startLoop();
+    canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); stop(); fallback(); });
+    start();
 
     return {
       isWebGL: true,
-      setState(next) {
-        const clean = STATE_POSES[next] ? next : "idle";
-        state = clean;
-        if (clean !== "listening" && clean !== "speaking") targetLevel = 0;
-        if (reducedMotion) renderStaticPose();
-      },
-      setLevel(val) {
-        targetLevel = Math.max(0, Math.min(1, Number(val) || 0));
-      },
-      setWords(textOrArray) {
-        rebuildWordSprites(textOrArray);
-      },
-      dispose() {
-        disposed = true;
-        stopLoop();
-        if (ro) ro.disconnect();
-        document.removeEventListener("visibilitychange", onVisibility);
-        canvas.removeEventListener("webglcontextlost", onContextLost);
-        if (reducedMotionQuery && typeof reducedMotionQuery.removeEventListener === "function") {
-          reducedMotionQuery.removeEventListener("change", onReducedMotionChange);
-        }
-        for (const item of wordSprites) {
-          item.mat.dispose();
-          item.tex.dispose();
-        }
-        for (const g of petalGeos) g.dispose();
-        for (const m of petalMaterials) m.dispose();
-        podGeo.dispose();
-        podMat.dispose();
-        stemGeo.dispose();
-        stemMat.dispose();
-        leafGeo.dispose();
-        leafMat.dispose();
-        stamenGeo.dispose();
-        stamenPointsMat.dispose();
-        speckGeo.dispose();
-        speckMat.dispose();
-        haloTex.dispose();
-        haloMat.dispose();
-        coreGlowTex.dispose();
-        coreMat.dispose();
-        speckTex.dispose();
-        renderer.dispose();
-      },
+      setState(next) { listening = next === "listening" || next === "recording"; if (still) pose(1); },
+      setLevel(level) { target = Math.max(0, Math.min(1, Number(level) || 0)); },
+      setWords() {},
+      dispose() { disposed = true; stop(); if (ro) ro.disconnect(); document.removeEventListener("visibilitychange", onVisibility); renderer.dispose(); },
     };
   }
 
