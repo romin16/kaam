@@ -12,7 +12,7 @@
     attribute vec4 aShape;   // length, width, rest, open
     attribute vec3 aExtra;   // height, seed, kind (0 petal, 1 fixed, 2 dust, 3 ripple)
     attribute vec3 aColor;
-    uniform float uTime, uOpen, uVoice, uDpr, uScale;
+    uniform float uTime, uOpen, uHover, uVoice, uDpr, uScale;
     varying vec3 vColor; varying float vAlpha;
     void main() {
       float seed = aExtra.y, kind = aExtra.z, size = 0.030, alpha = 0.75;
@@ -23,10 +23,11 @@
         float cup = -0.20 * wid * s * s * (1.0 - v * 0.5);
         float belly = 0.16 * len * sin(3.14159 * v * 0.85) - 0.07 * len * pow(v, 4.0);
         vec3 q = vec3(s * half_, v * len, belly + cup);
+        float openFeel = min(1.0, uOpen + uHover * 0.24);
         float ph = aPetal.z * 2.3 + aExtra.x * 9.0;
-        q.z += sin(uTime * 3.2 + ph - v * 3.0) * (0.012 + uOpen * (0.06 + uVoice * 0.13)) * v * v;
-        float a = mix(aShape.z, aShape.w, uOpen) + sin(uTime * 0.9) * 0.025
-                + sin(uTime * 2.4 + ph) * uOpen * (0.045 + uVoice * 0.12);
+        q.z += sin(uTime * 3.2 + ph - v * 3.0) * (0.012 + openFeel * (0.06 + uVoice * 0.13)) * v * v;
+        float a = mix(aShape.z, aShape.w, openFeel) + sin(uTime * 0.9) * 0.025
+                + sin(uTime * 2.4 + ph) * openFeel * (0.045 + uVoice * 0.12);
         float ca = cos(a), sa = sin(a);
         q = vec3(q.x, q.y * ca - q.z * sa, q.y * sa + q.z * ca);
         q += vec3(0.0, aExtra.x, aPetal.w);
@@ -36,10 +37,12 @@
         size = 0.024 + edge * 0.012;
         alpha = (0.26 + edge * 0.50 + smoothstep(0.85, 1.0, v) * 0.3) * (0.07 + 0.93 * smoothstep(0.04, 0.72, v));
       } else if (kind > 2.5) {
-        float d = fract(seed + uTime * (0.05 + uOpen * 0.09 + uVoice * 0.08));
+        float waveEnergy = max(uOpen, uHover * 0.85);
+        float d = fract(seed + uTime * (0.05 + waveEnergy * 0.09 + uVoice * 0.08));
         float rr = 0.5 + d * 2.8;
         p.x *= rr; p.z *= rr;
-        size = 0.022; alpha = (1.0 - d) * (0.10 + uOpen * 0.45 + uVoice * 0.3);
+        size = 0.022 + uHover * 0.008;
+        alpha = (1.0 - d) * (0.10 + uOpen * 0.45 + uHover * 0.38 + uVoice * 0.3);
       } else if (kind > 1.5) {
         p.y += sin(uTime * 0.4 + seed * 6.28) * 0.14;
         p.x += sin(uTime * 0.25 + seed * 17.0) * 0.10;
@@ -128,7 +131,7 @@
     camera.position.set(0, 3.5, 7.4);
     camera.lookAt(0, -0.2, 0);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uOpen: { value: 0 }, uVoice: { value: 0 }, uDpr: { value: dpr }, uScale: { value: 600 } },
+      uniforms: { uTime: { value: 0 }, uOpen: { value: 0 }, uHover: { value: 0 }, uVoice: { value: 0 }, uDpr: { value: dpr }, uScale: { value: 600 } },
       vertexShader: VS, fragmentShader: FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     });
     const cloud = new THREE.Points(buildCloud(), mat);
@@ -136,13 +139,51 @@
     scene.add(cloud);
 
     const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let listening = false, open = 0, voice = 0, target = 0, time = 0;
+    let listening = false, open = 0, hover = 0, hoverTarget = 0, movePulse = 0;
+    let nx = 0, ny = 0, nxTarget = 0, nyTarget = 0;
+    let voice = 0, target = 0, time = 0;
     let last = performance.now(), raf = null, disposed = false;
+
+    const onPointerEnter = (e) => {
+      if (e.pointerType === "touch") return;
+      hoverTarget = 1;
+    };
+    const onPointerMove = (e) => {
+      if (e.pointerType === "touch") return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      hoverTarget = 1;
+      const nextX = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
+      const nextY = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
+      const delta = Math.hypot(nextX - nxTarget, nextY - nyTarget);
+      nxTarget = nextX;
+      nyTarget = nextY;
+      movePulse = Math.min(1, movePulse + delta * 1.15);
+    };
+    const onPointerLeave = () => {
+      hoverTarget = 0;
+      nxTarget = 0;
+      nyTarget = 0;
+    };
+    container.addEventListener("pointerenter", onPointerEnter);
+    container.addEventListener("pointermove", onPointerMove);
+    container.addEventListener("pointerleave", onPointerLeave);
+
     function draw(dt) {
-      open += ((listening ? 1 : 0) - open) * (still ? 1 : 1 - Math.exp(-2.6 * dt));
+      const k = still ? 1 : 1 - Math.exp(-2.6 * dt);
+      const kHover = still ? 1 : 1 - Math.exp(-5.0 * dt);
+      open += ((listening ? 1 : 0) - open) * k;
+      hover += ((still ? 0 : hoverTarget) - hover) * kHover;
+      movePulse *= still ? 0 : Math.exp(-3.2 * dt);
+      nx += ((still ? 0 : nxTarget) - nx) * kHover;
+      ny += ((still ? 0 : nyTarget) - ny) * kHover;
       voice += ((listening ? target : 0) - voice) * (1 - Math.exp(-10 * dt));
+
+      cloud.rotation.y = nx * 0.42;
+      cloud.rotation.x = ny * 0.14;
       mat.uniforms.uTime.value = still ? 0 : time;
       mat.uniforms.uOpen.value = open;
+      mat.uniforms.uHover.value = Math.min(1, hover * 0.72 + movePulse * 0.55);
       mat.uniforms.uVoice.value = voice;
       renderer.render(scene, camera);
     }
@@ -176,7 +217,14 @@
       setState(n) { listening = n === "listening" || n === "recording"; if (still) draw(1); },
       setLevel(l) { target = Math.max(0, Math.min(1, Number(l) || 0)); },
       setWords() {},
-      dispose() { disposed = true; stop(); if (ro) ro.disconnect(); document.removeEventListener("visibilitychange", onVis); renderer.dispose(); },
+      dispose() {
+        disposed = true; stop(); if (ro) ro.disconnect();
+        container.removeEventListener("pointerenter", onPointerEnter);
+        container.removeEventListener("pointermove", onPointerMove);
+        container.removeEventListener("pointerleave", onPointerLeave);
+        document.removeEventListener("visibilitychange", onVis);
+        renderer.dispose();
+      },
     };
   }
   window.KaamLotus3D = { create };
