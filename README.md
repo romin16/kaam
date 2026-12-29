@@ -46,7 +46,7 @@ copy .env.example .env
 notepad .env
 ```
 
-Set `SARVAM_API_KEY` inside `.env` (leave `KAAM_DEMO_PASSCODE` blank for local dev). Never commit `.env`.
+Set `SARVAM_API_KEY` inside `.env`. Never commit `.env`.
 
 ```cmd
 uv sync --extra dev
@@ -74,7 +74,7 @@ The [Dockerfile](Dockerfile) installs `ffmpeg`, runs as non-root user `kaam`, bi
 | Name | Required | Example Value | Purpose |
 |---|---|---|---|
 | `SARVAM_API_KEY` | **Yes** | `your_sarvam_api_key_here` | Server-side Sarvam API key (never sent to browser) |
-| `KAAM_DEMO_PASSCODE` | **Yes** | `choose_a_shared_passcode` | Shared passcode judges enter on the unlock screen |
+| `KAAM_DEMO_PASSCODE` | No (off) | *(unused)* | Disabled in `load_settings()` for open submission access; remove from Render env if previously set |
 | `KAAM_ALLOWED_ORIGINS` | **Yes** | `https://kaam-xxxx.onrender.com` | Exact HTTPS origin(s), comma-separated, no wildcards |
 | `KAAM_DAILY_CAP` | **Yes** | `200` | Daily IST billable request cap (`usage_daily` table) |
 | `KAAM_DB_PATH` | Optional | `/app/data/kaam.db` | Already set in `Dockerfile` |
@@ -95,7 +95,7 @@ The [Dockerfile](Dockerfile) installs `ffmpeg`, runs as non-root user `kaam`, bi
 
 ```cmd
 docker build -t kaam .
-docker run -p 8000:8000 -e PORT=8000 -e SARVAM_API_KEY=your_sarvam_api_key_here -e KAAM_DEMO_PASSCODE=your_passcode -e KAAM_DAILY_CAP=200 -e KAAM_ALLOWED_ORIGINS=http://localhost:8000 kaam
+docker run -p 8000:8000 -e PORT=8000 -e SARVAM_API_KEY=your_sarvam_api_key_here -e KAAM_DAILY_CAP=200 -e KAAM_ALLOWED_ORIGINS=http://localhost:8000 kaam
 ```
 
 ## Checks

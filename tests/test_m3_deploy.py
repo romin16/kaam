@@ -113,6 +113,15 @@ def test_dockerfile_and_dockerignore_contract() -> None:
         assert entry in dockerignore
 
 
+def test_load_settings_disables_passcode_for_open_submission(monkeypatch) -> None:
+    from kaam.config import load_settings
+
+    monkeypatch.setenv("KAAM_DEMO_PASSCODE", "old-render-passcode")
+    cfg = load_settings()
+    assert cfg.demo_passcode == ""
+    assert cfg.passcode_required is False
+
+
 def test_https_allowed_origin_passcode_and_daily_cap(tmp_path: Path) -> None:
     allowed = "https://kaam-demo.onrender.com"
     cfg = Settings(

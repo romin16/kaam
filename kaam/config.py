@@ -67,7 +67,9 @@ def load_settings() -> Settings:
         allowed_origins=_parse_origins(
             os.getenv("KAAM_ALLOWED_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000")
         ),
-        demo_passcode=os.getenv("KAAM_DEMO_PASSCODE", "").strip(),
+        # Public submission runs without a passcode gate so judges open the app directly;
+        # per-session HttpOnly cookies and KAAM_DAILY_CAP remain active.
+        demo_passcode="",
         daily_cap=max(1, int(os.getenv("KAAM_DAILY_CAP", "200"))),
         db_path=db_raw if db_raw.is_absolute() else ROOT / db_raw,
         artifacts_dir=art_raw if art_raw.is_absolute() else ROOT / art_raw,
