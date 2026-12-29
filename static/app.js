@@ -9,6 +9,8 @@
   const workspace = document.getElementById("workspace");
   const nudgeBanner = document.getElementById("nudge-banner");
   const micBtn = document.getElementById("mic-btn");
+  const lotusCanvas = document.getElementById("lotus-canvas");
+  const lotusSvg = micBtn ? micBtn.querySelector(".lotus-svg") : null;
   const stopTtsBtn = document.getElementById("stop-tts-btn");
   const timerLabel = document.getElementById("timer-label");
   const timerBar = document.getElementById("timer-bar");
@@ -17,12 +19,15 @@
   const textInput = document.getElementById("text-input");
   const textSendBtn = document.getElementById("text-send-btn");
   const replyBox = document.getElementById("reply-box");
-  const latencyLabel = document.getElementById("latency-label");
   const transcriptText = document.getElementById("transcript-text");
   const replyText = document.getElementById("reply-text");
   const refusalsList = document.getElementById("refusals-list");
   const tasksList = document.getElementById("tasks-list");
   const notesList = document.getElementById("notes-list");
+
+  const lotus3d = (window.KaamLotus3D && typeof window.KaamLotus3D.create === "function")
+    ? window.KaamLotus3D.create({ container: micBtn, canvas: lotusCanvas, fallbackSvg: lotusSvg })
+    : null;
 
   let activeView = "pending";
   let micStream = null;
@@ -32,11 +37,108 @@
   let recordStartedAt = 0;
   let timerInterval = null;
   let hardStopTimer = null;
+  let lastTranscript = "";
+
+  // Live audio level meters (mic + TTS playback) for 3D lotus reactivity.
+  let audioCtx = null;
+  let meterRaf = null;
+  let micSource = null;
+  let micAnalyser = null;
+  let ttsSource = null;
+  let ttsAnalyser = null;
 
   // Reused ARYA interruption guard: generation counter + AbortController.
   let speakGeneration = 0;
   let speakAbortCtrl = null;
   let currentAudio = null;
+
+  function ensureAudioContext() {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    if (!audioCtx) {
+      try { audioCtx = new Ctor(); } catch (_) { return null; }
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function stopAudioMeter() {
+    if (meterRaf !== null) {
+      cancelAnimationFrame(meterRaf);
+      meterRaf = null;
+    }
+    if (micSource) {
+      try { micSource.disconnect(); } catch (_) {}
+      micSource = null;
+    }
+    micAnalyser = null;
+    if (ttsSource) {
+      try { ttsSource.disconnect(); } catch (_) {}
+      ttsSource = null;
+    }
+    ttsAnalyser = null;
+    if (lotus3d) lotus3d.setLevel(0);
+  }
+
+  function startAnalyserLoop(analyser) {
+    if (!lotus3d || !analyser) return;
+    if (meterRaf !== null) cancelAnimationFrame(meterRaf);
+    const buf = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      if (!analyser || (analyser !== micAnalyser && analyser !== ttsAnalyser)) {
+        meterRaf = null;
+        return;
+      }
+      analyser.getByteTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) {
+        const v = (buf[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / buf.length);
+      // Scale conversational volume naturally into 0..1.
+      lotus3d.setLevel(Math.min(1, rms * 3.8));
+      meterRaf = requestAnimationFrame(tick);
+    };
+    meterRaf = requestAnimationFrame(tick);
+  }
+
+  function startMicMeter(stream) {
+    stopAudioMeter();
+    const ctx = ensureAudioContext();
+    if (!ctx || !stream) return;
+    try {
+      micSource = ctx.createMediaStreamSource(stream);
+      micAnalyser = ctx.createAnalyser();
+      micAnalyser.fftSize = 256;
+      micAnalyser.smoothingTimeConstant = 0.65;
+      micSource.connect(micAnalyser);
+      startAnalyserLoop(micAnalyser);
+    } catch (_) {
+      micSource = null;
+      micAnalyser = null;
+    }
+  }
+
+  function startTtsMeter(audioEl) {
+    stopAudioMeter();
+    const ctx = ensureAudioContext();
+    if (!ctx || !audioEl) return;
+    try {
+      ttsSource = ctx.createMediaElementSource(audioEl);
+      ttsAnalyser = ctx.createAnalyser();
+      ttsAnalyser.fftSize = 256;
+      ttsAnalyser.smoothingTimeConstant = 0.62;
+      ttsSource.connect(ttsAnalyser);
+      ttsAnalyser.connect(ctx.destination);
+      startAnalyserLoop(ttsAnalyser);
+    } catch (_) {
+      ttsSource = null;
+      ttsAnalyser = null;
+    }
+  }
 
   function makeEl(tag, className, text) {
     const el = document.createElement(tag);
@@ -68,11 +170,16 @@
   function setLotusState(state) {
     micBtn.classList.remove("recording", "thinking", "speaking");
     if (state) micBtn.classList.add(state);
+    if (lotus3d) {
+      const mapped = state === "recording" ? "listening" : (state || "idle");
+      lotus3d.setState(mapped);
+    }
     window.dispatchEvent(new CustomEvent("kaam:state", { detail: { state, status: micStatus.textContent } }));
   }
 
   function stopSpeaking() {
     speakGeneration++;
+    stopAudioMeter();
     if (speakAbortCtrl) {
       try { speakAbortCtrl.abort(); } catch (_) {}
       speakAbortCtrl = null;
@@ -113,8 +220,10 @@
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
       currentAudio = audio;
+      startTtsMeter(audio);
       await new Promise((resolve) => {
         const cleanup = () => {
+          stopAudioMeter();
           URL.revokeObjectURL(url);
           resolve();
         };
@@ -139,14 +248,10 @@
 
   function showTurnOutcome(data) {
     replyBox.classList.remove("hidden");
+    if (data.transcript) lastTranscript = data.transcript;
+    if (lotus3d && data.transcript) lotus3d.setWords(data.transcript);
     transcriptText.textContent = data.transcript ? `Heard: "${data.transcript}"` : "";
     replyText.textContent = data.reply_text || "";
-    const lat = data.latency_ms || {};
-    const parts = [];
-    if (lat.stt_ms) parts.push(`STT ${lat.stt_ms}ms`);
-    if (lat.plan_ms) parts.push(`Plan ${lat.plan_ms}ms`);
-    if (lat.total_ms) parts.push(`Total ${lat.total_ms}ms`);
-    latencyLabel.textContent = parts.join(" · ");
 
     refusalsList.replaceChildren();
     for (const item of data.refusals || []) {
@@ -283,7 +388,7 @@
       head.appendChild(statusBadge(task.status));
       card.appendChild(head);
 
-      const metaParts = [`${task.action_type.replace("_", " ")}`, `v${task.version}`];
+      const metaParts = [`${task.action_type.replace("_", " ")}`];
       const when = formatIstShort(task.due_at_ist || (task.payload && task.payload.start_at_ist));
       if (when) metaParts.push(when);
       else if (task.payload && task.payload.date_ist) metaParts.push(`${task.payload.date_ist} (time needed)`);
@@ -450,7 +555,7 @@
       micStatus.textContent = (data.error && data.error.message) || "Update failed.";
       return;
     }
-    showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [], latency_ms: {} });
+    showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [] });
     await refreshAll();
   }
 
@@ -466,7 +571,7 @@
       await refreshAll();
       return;
     }
-    showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [], latency_ms: {} });
+    showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [] });
     await refreshAll();
     speakReply(data.reply_id);
   }
@@ -479,7 +584,7 @@
     });
     const data = await res.json();
     if (res.ok) {
-      showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [], latency_ms: {} });
+      showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [] });
       await refreshAll();
       speakReply(data.reply_id);
     }
@@ -493,7 +598,7 @@
     });
     const data = await res.json();
     if (res.ok) {
-      showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [], latency_ms: {} });
+      showTurnOutcome({ transcript: "", reply_text: data.reply_text, refusals: [] });
       await refreshAll();
       speakReply(data.reply_id);
     }
@@ -507,6 +612,8 @@
 
   async function submitText(text) {
     textSendBtn.disabled = true;
+    lastTranscript = text;
+    if (lotus3d) lotus3d.setWords(text);
     setLotusState("thinking");
     micStatus.textContent = "Planning…";
     try {
@@ -532,6 +639,7 @@
   }
 
   async function uploadAudio(blob) {
+    if (lotus3d) lotus3d.setWords(lastTranscript || "");
     setLotusState("thinking");
     micStatus.textContent = "Transcribing & planning…";
     const form = new FormData();
@@ -578,6 +686,7 @@
     timerInterval = null;
     hardStopTimer = null;
     isRecording = false;
+    stopAudioMeter();
     setLotusState("");
     if (mediaRecorder && mediaRecorder.state !== "inactive") {
       try { mediaRecorder.stop(); } catch (_) {}
@@ -618,6 +727,7 @@
     isRecording = true;
     recordStartedAt = Date.now();
     setLotusState("recording");
+    startMicMeter(stream);
     micStatus.textContent = "Listening… tap the lotus to stop";
     mediaRecorder.start(100);
     updateTimerUI();

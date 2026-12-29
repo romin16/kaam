@@ -1,8 +1,11 @@
-const CACHE_NAME = "kaam-shell-v1";
+const CACHE_NAME = "kaam-shell-v2";
 const APP_SHELL = [
   "/",
   "/static/styles.css",
+  "/static/vendor/three.min.js",
+  "/static/lotus3d.js",
   "/static/app.js",
+  "/static/pip.js",
   "/static/manifest.json",
   "/static/icons/lotus.svg",
   "/static/icons/icon-192.png",

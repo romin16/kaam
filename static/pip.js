@@ -71,7 +71,7 @@
     const shell = makePipEl(doc, "main", "shell");
     const card = makePipEl(doc, "section", "card lotus-stage");
 
-    pipOrb = makePipEl(doc, "button", "lotus-btn");
+    pipOrb = makePipEl(doc, "button", "lotus-btn lotus-no-webgl");
     pipOrb.type = "button";
     pipOrb.setAttribute("aria-label", "Tap to talk");
     const svg = document.querySelector(".lotus-svg");
